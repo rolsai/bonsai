@@ -87,8 +87,6 @@ bonsai/
 │       ├── gh_token.py       ← mints GitHub App installation tokens
 │       ├── setup.sh          ← interactive local setup (build, run, install)
 │       └── install.sh        ← copies workflow+config into a target repo
-└── docs/
-    └── LLM.md                ← how to point the agent at a local LLM
 ```
 
 ## Prerequisites
@@ -97,10 +95,11 @@ bonsai/
   (`host.docker.internal` resolves to your machine out of the box, which the
   agent uses to reach a local LLM). If you use Docker Engine inside WSL2 on
   Windows, add `host.docker.internal` to `/etc/hosts` pointing at the WSL2
-  default gateway (see [docs/LLM.md](docs/LLM.md)).
+  default gateway.
 - **A local LLM** — any OpenAI-compatible server with **tool calling** support,
-  e.g. vLLM, Ollama or LM Studio. See [docs/LLM.md](docs/LLM.md) for the exact
-  flags and how OpenCode is pointed at it.
+  e.g. vLLM, Ollama or LM Studio. `setup.sh` auto-detects the model from your
+  endpoint's `/models` and configures OpenCode for you; leave the endpoint
+  empty to use OpenCode's built-in free models.
 - **A GitHub App** (recommended) — see [Agent identity](#agent-identity).
 - **A GitHub PAT for you** — used only to register the self-hosted runner with
   the repository. It needs admin access to the repo (owner access is enough).
@@ -150,6 +149,8 @@ From a checkout of this repository:
    **pings `{endpoint}/models`** and auto-detects the model id and context
    length for you. Leave it empty to use OpenCode's built-in free models.
 5. optionally the **API key** for the LLM, if it requires one
+6. optionally a few **container tuning knobs** (runner name, queue poll
+   interval, agent run timeout, LLM max output tokens)
 
 It then builds the Docker image, starts the container, configures the runner,
 **sends a test query to the agent to verify the LLM connection**, and

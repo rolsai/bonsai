@@ -52,6 +52,9 @@ REPO_NAME="${TARGET_REPO##*/}"
 # --- 2. Your PAT for the runner --------------------------------------------
 echo ""
 echo "The self-hosted runner is registered with YOUR token (needs admin on the repo)."
+echo "IMPORTANT: this token is used ONLY to register the self-hosted runner."
+echo "            It is NOT used by the agent - the agent gets its own identity"
+echo "            (GitHub App or bot PAT) in the next step."
 cat <<'PATGUIDE'
   How to create it:
     1. Go to https://github.com/settings/tokens/new
@@ -62,13 +65,18 @@ cat <<'PATGUIDE'
        (or a classic token with "repo" scope)
   Your account must be an owner/admin of the target repo.
 PATGUIDE
-read -rsp "Your GitHub PAT (admin on $TARGET_REPO): " ADMIN_TOKEN
+read -rsp "Your GitHub PAT (admin on $TARGET_REPO) [Enter to skip, register the runner manually later]: " ADMIN_TOKEN
 echo ""
-STATUS="$(curl -s -o /dev/null -w '%{http_code}' \
-  -H "Authorization: token ${ADMIN_TOKEN}" https://api.github.com/user)"
-if [ "$STATUS" != "200" ]; then
-  echo "ERROR: PAT validation failed (HTTP $STATUS)." >&2
-  exit 1
+if [ -n "$ADMIN_TOKEN" ]; then
+  STATUS="$(curl -s -o /dev/null -w '%{http_code}' \
+    -H "Authorization: token ${ADMIN_TOKEN}" https://api.github.com/user)"
+  if [ "$STATUS" != "200" ]; then
+    echo "ERROR: PAT validation failed (HTTP $STATUS)." >&2
+    exit 1
+  fi
+else
+  echo "Skipping the PAT: you will register the self-hosted runner manually"
+  echo "after the container starts. A guide will be printed at the end of setup."
 fi
 
 # --- 3. Agent identity ------------------------------------------------------
@@ -110,6 +118,8 @@ APPGUIDE
     exit 1
   fi
   read -rp "Agent login (the bot identity, e.g. my-app[bot]): " AGENT_LOGIN
+  echo "This login is written into .github/bonsai/config.json of $TARGET_REPO"
+  echo "when the harness is installed - the workflow skips the agent's own events."
   DOCKER_EXTRA_ENVS+=(
     -e BONSAI_AUTH_MODE=app
     -e "BONSAI_APP_ID=$APP_ID"
@@ -128,6 +138,8 @@ elif [ "$AUTH_CHOICE" = "2" ]; then
        Admin recommended so it can open PRs)
 BOTGUIDE
   read -rp "Agent GitHub login: " AGENT_LOGIN
+  echo "This login is written into .github/bonsai/config.json of $TARGET_REPO"
+  echo "when the harness is installed - the workflow skips the agent's own events."
   read -rsp "Agent GitHub PAT (repo scope): " AGENT_TOKEN
   echo ""
   STATUS="$(curl -s -o /dev/null -w '%{http_code}' \
@@ -149,15 +161,13 @@ fi
 echo ""
 echo "Local LLM (any OpenAI-compatible server with tool calling support)."
 echo "Tip: from inside Docker reach your machine via http://host.docker.internal:<port>/v1"
-echo "     See docs/LLM.md for vLLM/Ollama/LM Studio setup."
-echo "     (Press Enter to skip and use OpenCode's built-in free models.)"
+echo "(Press Enter to skip and use OpenCode's built-in free models.)"
 echo ""
 read -rp "LLM endpoint URL [Enter to skip]: " LLM_URL
 
 DOCKER_LLM_ENVS=()
 LLM_NAME=""
 LLM_CONTEXT=""
-LLM_OUTPUT="8192"
 
 if [ -n "$LLM_URL" ]; then
   # Normalise the URL the user pasted:
@@ -216,7 +226,6 @@ for m in d.get("data", []):
       -e "BONSAI_LLM_MODEL_ID=$LLM_MODEL_ID"
       -e "BONSAI_LLM_NAME=$LLM_NAME"
       -e "BONSAI_LLM_CONTEXT=$LLM_CONTEXT"
-      -e "BONSAI_LLM_OUTPUT=$LLM_OUTPUT"
     )
     [ -n "${LLM_KEY:-}" ] && DOCKER_LLM_ENVS+=(-e "BONSAI_LLM_API_KEY=$LLM_KEY")
   else
@@ -227,19 +236,29 @@ for m in d.get("data", []):
     LLM_NAME="${LLM_NAME:-$LLM_MODEL_ID}"
     read -rp "Context length [131072]: " LLM_CONTEXT
     LLM_CONTEXT="${LLM_CONTEXT:-131072}"
-    read -rp "Max output tokens [8192]: " LLM_OUTPUT
-    LLM_OUTPUT="${LLM_OUTPUT:-8192}"
     read -rp "LLM API key (Enter to skip if none): " LLM_KEY
     DOCKER_LLM_ENVS+=(
       -e "BONSAI_LLM_URL=$BASE_URL"
       -e "BONSAI_LLM_MODEL_ID=$LLM_MODEL_ID"
       -e "BONSAI_LLM_NAME=$LLM_NAME"
       -e "BONSAI_LLM_CONTEXT=$LLM_CONTEXT"
-      -e "BONSAI_LLM_OUTPUT=$LLM_OUTPUT"
     )
     [ -n "${LLM_KEY:-}" ] && DOCKER_LLM_ENVS+=(-e "BONSAI_LLM_API_KEY=$LLM_KEY")
   fi
 fi
+
+# --- 4b. Optional: container tuning -------------------------------------------
+echo ""
+echo "Optional: tune a few container settings (press Enter to keep the default)."
+read -rp "Runner name shown in GitHub's runner list [bonsai-runner-$REPO_NAME]: " ADV_RUNNER_NAME
+ADV_RUNNER_NAME="${ADV_RUNNER_NAME:-bonsai-runner-$REPO_NAME}"
+ADV_ENVS=()
+read -rp "BONSAI_POLL_INTERVAL - seconds the listener waits between queue checks [5]: " ADV_POLL_INTERVAL
+[ -n "$ADV_POLL_INTERVAL" ] && ADV_ENVS+=(-e "BONSAI_POLL_INTERVAL=$ADV_POLL_INTERVAL")
+read -rp "BONSAI_RUN_TIMEOUT - max seconds allowed for one agent run [1800]: " ADV_RUN_TIMEOUT
+[ -n "$ADV_RUN_TIMEOUT" ] && ADV_ENVS+=(-e "BONSAI_RUN_TIMEOUT=$ADV_RUN_TIMEOUT")
+read -rp "BONSAI_LLM_OUTPUT - max output tokens for the LLM [8192]: " ADV_LLM_OUTPUT
+[ -n "$ADV_LLM_OUTPUT" ] && ADV_ENVS+=(-e "BONSAI_LLM_OUTPUT=$ADV_LLM_OUTPUT")
 
 # --- 5. Build image ----------------------------------------------------------
 echo ""
@@ -255,15 +274,46 @@ if [ "$AUTH_CHOICE" = "1" ]; then
   DOCKER_PEM_MOUNT+=(-v "$PEM_FILE:/opt/bonsai/app.pem:ro")
 fi
 
+if [ -n "$ADMIN_TOKEN" ]; then
+  ADMIN_TOKEN_ENV=("-e" "BONSAI_ADMIN_TOKEN=$ADMIN_TOKEN")
+else
+  ADMIN_TOKEN_ENV=()
+fi
+
 echo "Starting container $CONTAINER_NAME ..."
 docker run -d --name "$CONTAINER_NAME" \
   -e "BONSAI_REPO=$TARGET_REPO" \
-  -e "BONSAI_RUNNER_NAME=bonsai-runner-$REPO_NAME" \
-  -e "BONSAI_ADMIN_TOKEN=$ADMIN_TOKEN" \
+  -e "BONSAI_RUNNER_NAME=$ADV_RUNNER_NAME" \
+  ${ADMIN_TOKEN_ENV[@]+"${ADMIN_TOKEN_ENV[@]}"} \
   ${DOCKER_EXTRA_ENVS[@]+"${DOCKER_EXTRA_ENVS[@]}"} \
   ${DOCKER_PEM_MOUNT[@]+"${DOCKER_PEM_MOUNT[@]}"} \
   ${DOCKER_LLM_ENVS[@]+"${DOCKER_LLM_ENVS[@]}"} \
+  ${ADV_ENVS[@]+"${ADV_ENVS[@]}"} \
   "$IMAGE"
+
+# --- 6b. If the PAT was skipped: manual self-hosted runner guide -------------
+if [ -z "$ADMIN_TOKEN" ]; then
+  echo ""
+  echo "===================================================="
+  echo " The container is up, but the self-hosted runner is"
+  echo " NOT registered yet. Register it manually:"
+  echo "===================================================="
+  echo " 1. On GitHub, open $TARGET_REPO -> Settings -> Actions -> Runners"
+  echo "    -> 'New self-hosted runner' (include the label: self-hosted,bonsai)."
+  echo " 2. GitHub prints a set of variables (RUNNER_URL, RUNNER_NAME,"
+  echo "    RUNNER_TOKEN, ...) - copy their values."
+  echo " 3. Open a shell inside the container and register the runner there:"
+  echo ""
+  echo "    docker exec -it $CONTAINER_NAME /bin/bash"
+  echo "    export RUNNER_URL='<from GitHub>'"
+  echo "    export RUNNER_NAME='<from GitHub>'"
+  echo "    export RUNNER_TOKEN='<from GitHub>'"
+  echo "    export RUNNER_LABELS='self-hosted,bonsai'   # the 'bonsai' label is required"
+  echo "    /opt/gh-runner/config.sh --no-prompt --unattended"
+  echo "    nohup /opt/gh-runner/run.sh >/dev/null 2>&1 &"
+  echo ""
+  echo " 4. The runner should show as online under Settings -> Actions -> Runners."
+fi
 
 # --- 7. Verify the agent runtime --------------------------------------------
 if [ -n "${DOCKER_LLM_ENVS[*]:-}" ]; then
@@ -283,10 +333,20 @@ else
 fi
 
 echo ""
-echo "Done. Container '$CONTAINER_NAME' is running."
-echo "  Watch:    docker logs -f $CONTAINER_NAME"
-echo "  Queue:    docker exec $CONTAINER_NAME python3 -c \"import sqlite3; [print(r) for r in sqlite3.connect('/opt/bonsai/db/bonsai.db').execute('SELECT id,event_name,action,repo_full_name,status FROM events ORDER BY id DESC LIMIT 10')]\""
-echo "  Agent log: docker exec $CONTAINER_NAME ls /opt/bonsai/logs/"
+echo "===================================================="
+echo " Done. Container '$CONTAINER_NAME' is running."
+echo "===================================================="
+echo "  Watch the agent:     docker logs -f $CONTAINER_NAME"
+echo "  Peek at the queue:   docker exec $CONTAINER_NAME python3 -c \"import sqlite3; [print(r) for r in sqlite3.connect('/opt/bonsai/db/bonsai.db').execute('SELECT id,event_name,action,repo_full_name,status FROM events ORDER BY id DESC LIMIT 10')]\""
+echo "  List agent runs:     docker exec $CONTAINER_NAME ls /opt/bonsai/logs/"
+echo "  Read a transcript:   docker exec $CONTAINER_NAME cat /opt/bonsai/logs/event-42.log"
+echo "  Stop / start (queue is kept on disk):"
+echo "      docker stop $CONTAINER_NAME && docker start $CONTAINER_NAME"
+echo "  Change the LLM later: re-run ./bonsai/scripts/setup.sh"
+echo "      (recreates the container - any still-pending queue events are lost)"
+echo "  Teardown:"
+echo "      docker stop $CONTAINER_NAME && docker rm $CONTAINER_NAME"
+echo "      (also delete the runner: repo settings -> Actions -> Runners -> Delete)"
 
 # --- 8. Optional: install into the target repo --------------------------------
 echo ""

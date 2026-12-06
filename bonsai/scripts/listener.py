@@ -33,6 +33,25 @@ COLUMNS = (
     "subject_url, comment_id, sender_login, payload, status"
 )
 
+# Same schema as enqueue.py; created idempotently so the listener can start
+# polling before the first event has been enqueued.
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    received_at     TEXT    NOT NULL,
+    event_name      TEXT    NOT NULL,
+    action          TEXT    NOT NULL DEFAULT '',
+    repo_full_name  TEXT    NOT NULL,
+    subject_type    TEXT,
+    subject_number  INTEGER,
+    subject_url     TEXT,
+    comment_id      INTEGER,
+    sender_login    TEXT,
+    payload         TEXT    NOT NULL,
+    status          TEXT    NOT NULL DEFAULT 'pending'
+);
+"""
+
 
 def log(message: str) -> None:
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}", flush=True)
@@ -41,8 +60,16 @@ def log(message: str) -> None:
 def connect() -> sqlite3.Connection:
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
+    conn.executescript(SCHEMA)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def git(args, cwd=None, check=True):
+    """Run a git command with captured output; keeps each call to one line."""
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=check, capture_output=True, text=True,
+    )
 
 
 def agent_token() -> str:
@@ -79,43 +106,22 @@ def ensure_checkout(repo_full_name: str, pr_number, token: str) -> str:
     if not os.path.isdir(os.path.join(path, ".git")):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         url = f"https://x-access-token:{token}@github.com/{owner}/{name}.git"
-        subprocess.run(
-            ["git", "clone", "--quiet", url, path],
-            check=True,
-            capture_output=True,
-        )
+        git(["clone", "--quiet", url, path])
         log(f"cloned {repo_full_name} -> {path}")
     else:
-        subprocess.run(
-            ["git", "-C", path, "fetch", "--all", "--prune"],
-            check=True,
-            capture_output=True,
-        )
+        git(["-C", path, "fetch", "--all", "--prune"])
         # Reset to the remote default branch so the agent starts clean.
-        probe = subprocess.run(
-            ["git", "-C", path, "symbolic-ref", "refs/remotes/origin/HEAD"],
-            capture_output=True,
-            text=True,
-        )
-        default_ref = probe.stdout.strip()
+        default_ref = git(["-C", path, "symbolic-ref", "refs/remotes/origin/HEAD"], check=False).stdout.strip()
         if default_ref:
             short = default_ref.rsplit("origin/", 1)[-1]
-            subprocess.run(
-                ["git", "-C", path, "reset", "--hard", short],
-                check=True,
-                capture_output=True,
-            )
-            subprocess.run(["git", "-C", path, "clean", "-fd"], check=True, capture_output=True)
+            git(["-C", path, "reset", "--hard", short])
+            git(["-C", path, "clean", "-fd"])
 
     # For PR events, also check out the PR head so the agent can see the diff.
     if pr_number is not None:
         try:
-            subprocess.run(
-                ["git", "-C", path, "fetch", "origin", f"+refs/pull/{pr_number}/head:pr-{pr_number}"],
-                check=True,
-                capture_output=True,
-            )
-            subprocess.run(["git", "-C", path, "checkout", f"pr-{pr_number}"], check=True, capture_output=True)
+            git(["-C", path, "fetch", "origin", f"+refs/pull/{pr_number}/head:pr-{pr_number}"])
+            git(["-C", path, "checkout", f"pr-{pr_number}"])
             log(f"checked out PR #{pr_number} head in {path}")
         except subprocess.CalledProcessError as exc:
             log(f"could not check out PR #{pr_number} ({exc}); continuing on default branch")
@@ -124,7 +130,7 @@ def ensure_checkout(repo_full_name: str, pr_number, token: str) -> str:
 
 def build_prompt(row: sqlite3.Row, payload: dict) -> str:
     lines = [
-        f"You are Bonsai, an autonomous agent working in the GitHub repository {row['repo_full_name']}.",
+        f"You are an autonomous agent working in the GitHub repository {row['repo_full_name']}.",
         "",
         "New GitHub event:",
         f"- Event: {row['event_name']} ({row['action']})",
@@ -229,8 +235,7 @@ def main() -> None:
         if row is None:
             time.sleep(POLL_INTERVAL)
             continue
-        conn.execute("UPDATE events SET status='processing' WHERE id=?", (row["id"],))
-        conn.commit()
+        mark(conn, row["id"], "processing")
         try:
             process(conn, row)
         except Exception as exc:  # noqa: BLE001

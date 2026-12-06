@@ -52,17 +52,19 @@ fi
 #    The runner needs a user token with admin on the repo (BONSAI_ADMIN_TOKEN).
 # ---------------------------------------------------------------------------
 if [ ! -f /opt/gh-runner/.runner ]; then
-  if [ -z "${BONSAI_ADMIN_TOKEN:-}" ] || [ -z "${BONSAI_REPO:-}" ]; then
-    echo "[entrypoint] ERROR: need BONSAI_ADMIN_TOKEN and BONSAI_REPO (owner/repo) to register the runner" >&2
-    exit 1
+  if [ -n "${BONSAI_ADMIN_TOKEN:-}" ] && [ -n "${BONSAI_REPO:-}" ]; then
+    echo "[entrypoint] registering self-hosted runner for $BONSAI_REPO ..."
+    /opt/gh-runner/config.sh \
+      --url "https://github.com/$BONSAI_REPO" \
+      --token "$BONSAI_ADMIN_TOKEN" \
+      --name "${BONSAI_RUNNER_NAME:-bonsai-runner}" \
+      --label "self-hosted,bonsai" \
+      --unattended --no-prompt
+  else
+    echo "[entrypoint] WARNING: no BONSAI_ADMIN_TOKEN given; runner NOT registered."
+    echo "[entrypoint] Register it manually (see the guide printed by setup.sh), then run:"
+    echo "[entrypoint]   /opt/gh-runner/run.sh &"
   fi
-  echo "[entrypoint] registering self-hosted runner for $BONSAI_REPO ..."
-  /opt/gh-runner/config.sh \
-    --url "https://github.com/$BONSAI_REPO" \
-    --token "$BONSAI_ADMIN_TOKEN" \
-    --name "${BONSAI_RUNNER_NAME:-bonsai-runner}" \
-    --label "self-hosted,bonsai" \
-    --unattended --no-prompt
 else
   echo "[entrypoint] runner already configured"
 fi
@@ -72,8 +74,12 @@ fi
 #    - runner in the background
 #    - listener in the foreground (keeps the container alive)
 # ---------------------------------------------------------------------------
-echo "[entrypoint] starting runner ..."
-/opt/gh-runner/run.sh &
+if [ -f /opt/gh-runner/.runner ]; then
+  echo "[entrypoint] starting runner ..."
+  /opt/gh-runner/run.sh &
+else
+  echo "[entrypoint] runner not registered yet; will start once you register it manually"
+fi
 
 echo "[entrypoint] starting listener ..."
 exec python3 /opt/bonsai/listener.py
