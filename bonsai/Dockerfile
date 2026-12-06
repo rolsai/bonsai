@@ -9,11 +9,18 @@ FROM ubuntu:24.04
 
 ARG RUNNER_VERSION=2.338.2
 ENV DEBIAN_FRONTEND=noninteractive
+# The container always runs as root; the runner's config.sh refuses to run as
+# root without this, so allow it (needed for both the automatic registration
+# in entrypoint.sh and any manual `docker exec` registration).
+ENV RUNNER_ALLOW_RUNASROOT=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl wget gnupg git python3 \
       python3-cryptography \
+      libicu74 \
    && rm -rf /var/lib/apt/lists/*
+# libicu74 is required by the runner's .NET runtime (a slim, explicit
+# alternative to running the runner's installdependencies.sh script).
 
 # GitHub CLI (agent's GitHub tool)
 RUN mkdir -p /etc/apt/keyrings \
@@ -49,5 +56,9 @@ COPY scripts/gh_token.py /opt/bonsai/gh_token.py
 COPY entrypoint.sh       /opt/bonsai/entrypoint.sh
 RUN chmod +x /opt/bonsai/enqueue.py /opt/bonsai/listener.py /opt/bonsai/gh_token.py /opt/bonsai/entrypoint.sh \
     && mkdir -p /opt/bonsai/db /opt/bonsai/work /opt/bonsai/logs
+
+# The runner's config.sh checks dependencies with relative paths (./bin/...),
+# so the default working directory must be the runner folder.
+WORKDIR /opt/gh-runner
 
 ENTRYPOINT ["/opt/bonsai/entrypoint.sh"]

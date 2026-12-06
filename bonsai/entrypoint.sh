@@ -54,16 +54,21 @@ fi
 if [ ! -f /opt/gh-runner/.runner ]; then
   if [ -n "${BONSAI_ADMIN_TOKEN:-}" ] && [ -n "${BONSAI_REPO:-}" ]; then
     echo "[entrypoint] registering self-hosted runner for $BONSAI_REPO ..."
-    /opt/gh-runner/config.sh \
-      --url "https://github.com/$BONSAI_REPO" \
-      --token "$BONSAI_ADMIN_TOKEN" \
-      --name "${BONSAI_RUNNER_NAME:-bonsai-runner}" \
-      --label "self-hosted,bonsai" \
-      --unattended --no-prompt
+    if ( cd /opt/gh-runner && ./config.sh \
+        --url "https://github.com/$BONSAI_REPO" \
+        --token "$BONSAI_ADMIN_TOKEN" \
+        --name "${BONSAI_RUNNER_NAME:-bonsai-runner}" \
+        --labels "self-hosted,bonsai" \
+        --unattended --no-prompt ); then
+      echo "[entrypoint] self-hosted runner registered."
+    else
+      echo "[entrypoint] ERROR: runner registration failed (bad token? repo access?)."
+      echo "[entrypoint] The container stays running - setup.sh will offer to"
+      echo "[entrypoint] register the runner for you interactively."
+    fi
   else
     echo "[entrypoint] WARNING: no BONSAI_ADMIN_TOKEN given; runner NOT registered."
-    echo "[entrypoint] Register it manually (see the guide printed by setup.sh), then run:"
-    echo "[entrypoint]   /opt/gh-runner/run.sh &"
+    echo "[entrypoint] setup.sh will offer to register the self-hosted runner for you."
   fi
 else
   echo "[entrypoint] runner already configured"

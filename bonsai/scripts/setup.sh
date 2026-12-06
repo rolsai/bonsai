@@ -22,7 +22,14 @@ echo "=============================================="
 echo " Bonsai local environment setup"
 echo "=============================================="
 
+# Print a section header: a blank line before, so each step stands out.
+section() {
+  echo ""
+  echo "============ $1 ============"
+}
+
 # --- 0. Docker -------------------------------------------------------------
+section "Docker check"
 if ! command -v docker >/dev/null 2>&1; then
   {
     echo "ERROR: Docker is not installed."
@@ -41,7 +48,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 # --- 1. Target repository ---------------------------------------------------
-echo ""
+section "Target repository"
 read -rp "Target repository (owner/repo): " TARGET_REPO
 if [[ ! "$TARGET_REPO" =~ ^[^/]+/[^/]+$ ]]; then
   echo "ERROR: expected 'owner/repo' format." >&2
@@ -50,7 +57,7 @@ fi
 REPO_NAME="${TARGET_REPO##*/}"
 
 # --- 2. Your PAT for the runner --------------------------------------------
-echo ""
+section "Runner registration token (PAT)"
 echo "The self-hosted runner is registered with YOUR token (needs admin on the repo)."
 echo "IMPORTANT: this token is used ONLY to register the self-hosted runner."
 echo "            It is NOT used by the agent - the agent gets its own identity"
@@ -75,12 +82,13 @@ if [ -n "$ADMIN_TOKEN" ]; then
     exit 1
   fi
 else
-  echo "Skipping the PAT: you will register the self-hosted runner manually"
-  echo "after the container starts. A guide will be printed at the end of setup."
+  echo "Skipping the PAT: you will register the self-hosted runner manually."
+  echo "Right after the container starts, setup will offer to register it for you"
+  echo "inside the container - just paste the token GitHub shows you."
 fi
 
 # --- 3. Agent identity ------------------------------------------------------
-echo ""
+section "Agent identity"
 echo "How should the agent act on GitHub?"
 echo "  [1] GitHub App (recommended) - agent acts as <app-name>[bot]"
 echo "  [2] User account with a PAT - agent acts as a user/bot account"
@@ -97,18 +105,23 @@ if [ "$AUTH_CHOICE" = "1" ]; then
        https://github.com/organizations/<org>/settings/apps/new  (org)
     2. "GitHub App name": this becomes the bot identity, e.g. "bonsai" -> acts as bonsai[bot]
     3. "URL": any URL is fine, e.g. https://github.com/<you>/bonsai
-    4. "Repository permissions" -> set:
+    4. "Webhook": choose "Deactivate webhooks"
+    5. "Repository permissions" -> set:
          Contents:        Read and write
          Issues:          Read and write
          Pull requests:   Read and write
+         Workflows:       Read and write   (so the agent can create/modify CI workflow files)
          Actions:         Read only
-    5. "Webhook": choose "Deactivate webhooks"
-    6. "Install App" -> "Only on this organization/user" -> choose the target repo(s)
-       (you can skip this step and install later from the app's "Install" page)
-    7. Copy the "App ID" (Settings tab of the app)
-    8. On the same Settings tab, "Generate private key" -> "PEM" -> save the .pem file
-    9. Find the "Installation ID": on the app page -> "Install App" (or the install
-       page URL: https://github.com/settings/installations/<INSTALLATION_ID>)
+    6. "Create your GitHub App"
+    7. You land on the app's Settings tab: copy the "App ID" (shown right away)
+    8. "Generate private key" -> "PEM" -> save the downloaded .pem file
+       (if the popup does not appear: Credentials tab -> Key pairs ->
+        "Generate a new key pair")
+    9. "Install App" (top of the Settings tab) -> "Only on this
+       organization/user" -> choose the target repo(s)
+    10. Open the installation's settings page (app settings -> your installation,
+        or Settings -> Installed GitHub Apps) and copy the "Installation ID"
+        from its URL: https://github.com/settings/installations/<INSTALLATION_ID>
 APPGUIDE
   read -rp "GitHub App ID (numeric): " APP_ID
   read -rp "Installation ID for $TARGET_REPO: " INSTALLATION_ID
@@ -158,7 +171,7 @@ else
 fi
 
 # --- 4. Local LLM ----------------------------------------------------------
-echo ""
+section "Local LLM"
 echo "Local LLM (any OpenAI-compatible server with tool calling support)."
 echo "Tip: from inside Docker reach your machine via http://host.docker.internal:<port>/v1"
 echo "(Press Enter to skip and use OpenCode's built-in free models.)"
@@ -248,7 +261,7 @@ for m in d.get("data", []):
 fi
 
 # --- 4b. Optional: container tuning -------------------------------------------
-echo ""
+section "Container tuning (optional)"
 echo "Optional: tune a few container settings (press Enter to keep the default)."
 read -rp "Runner name shown in GitHub's runner list [bonsai-runner-$REPO_NAME]: " ADV_RUNNER_NAME
 ADV_RUNNER_NAME="${ADV_RUNNER_NAME:-bonsai-runner-$REPO_NAME}"
@@ -261,11 +274,12 @@ read -rp "BONSAI_LLM_OUTPUT - max output tokens for the LLM [8192]: " ADV_LLM_OU
 [ -n "$ADV_LLM_OUTPUT" ] && ADV_ENVS+=(-e "BONSAI_LLM_OUTPUT=$ADV_LLM_OUTPUT")
 
 # --- 5. Build image ----------------------------------------------------------
-echo ""
+section "Build the Docker image"
 echo "Building Docker image $IMAGE ..."
 docker build -t "$IMAGE" -f "$REPO_DIR/bonsai/Dockerfile" "$REPO_DIR/bonsai"
 
 # --- 6. Start container ------------------------------------------------------
+section "Start the container"
 CONTAINER_NAME="bonsai-$REPO_NAME"
 docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
 
@@ -291,33 +305,71 @@ docker run -d --name "$CONTAINER_NAME" \
   ${ADV_ENVS[@]+"${ADV_ENVS[@]}"} \
   "$IMAGE"
 
-# --- 6b. If the PAT was skipped: manual self-hosted runner guide -------------
-if [ -z "$ADMIN_TOKEN" ]; then
+# --- 6b. Make sure the self-hosted runner is registered -----------------------
+RUNNER_READY=0
+if [ -n "$ADMIN_TOKEN" ]; then
+  echo "Waiting for the self-hosted runner to register..."
+  for _ in $(seq 1 20); do
+    if docker exec "$CONTAINER_NAME" test -f /opt/gh-runner/.runner >/dev/null 2>&1; then
+      RUNNER_READY=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$RUNNER_READY" -eq 1 ]; then
+    echo "Self-hosted runner registered: $ADV_RUNNER_NAME"
+  fi
+fi
+
+if [ "$RUNNER_READY" -ne 1 ]; then
+  section "Manual self-hosted runner registration"
+  if [ -n "$ADMIN_TOKEN" ]; then
+    echo "The runner did not register automatically (check: docker logs $CONTAINER_NAME)."
+  fi
+  echo "I can register the runner for you, right inside the container."
   echo ""
-  echo "===================================================="
-  echo " The container is up, but the self-hosted runner is"
-  echo " NOT registered yet. Register it manually:"
-  echo "===================================================="
   echo " 1. On GitHub, open $TARGET_REPO -> Settings -> Actions -> Runners"
-  echo "    -> 'New self-hosted runner' (include the label: self-hosted,bonsai)."
-  echo " 2. GitHub prints a set of variables (RUNNER_URL, RUNNER_NAME,"
-  echo "    RUNNER_TOKEN, ...) - copy their values."
-  echo " 3. Open a shell inside the container and register the runner there:"
+  echo "    -> 'New self-hosted runner'."
+  echo " 2. IMPORTANT: in the 'Labels' field enter:  self-hosted,bonsai"
+  echo "    (the 'bonsai' label is required - the workflow only matches it)."
+  echo " 3. Choose your OS and architecture, then Generate."
+  echo " 4. Copy the token from the command GitHub prints:"
+  echo "      ./config.sh --url https://github.com/$TARGET_REPO --token <TOKEN>"
   echo ""
-  echo "    docker exec -it $CONTAINER_NAME /bin/bash"
-  echo "    export RUNNER_URL='<from GitHub>'"
-  echo "    export RUNNER_NAME='<from GitHub>'"
-  echo "    export RUNNER_TOKEN='<from GitHub>'"
-  echo "    export RUNNER_LABELS='self-hosted,bonsai'   # the 'bonsai' label is required"
-  echo "    /opt/gh-runner/config.sh --no-prompt --unattended"
-  echo "    nohup /opt/gh-runner/run.sh >/dev/null 2>&1 &"
+  read -rs "Paste the RUNNER token [Enter to skip for now]: " RUNNER_TOKEN
   echo ""
-  echo " 4. The runner should show as online under Settings -> Actions -> Runners."
+  if [ -n "$RUNNER_TOKEN" ]; then
+    echo "Registering the runner inside $CONTAINER_NAME ..."
+    if docker exec \
+        -e "ACTIONS_RUNNER_INPUT_URL=https://github.com/$TARGET_REPO" \
+        -e "ACTIONS_RUNNER_INPUT_NAME=$ADV_RUNNER_NAME" \
+        -e "ACTIONS_RUNNER_INPUT_TOKEN=$RUNNER_TOKEN" \
+        -e "ACTIONS_RUNNER_INPUT_LABELS=self-hosted,bonsai" \
+        "$CONTAINER_NAME" /opt/gh-runner/config.sh --unattended --no-prompt; then
+      echo "Runner configured. Starting it now ..."
+      docker exec -d "$CONTAINER_NAME" /opt/gh-runner/run.sh
+      echo ""
+      echo "Open $TARGET_REPO -> Settings -> Actions -> Runners on GitHub."
+      read -rp "Press Enter once the runner shows as 'Online': "
+      echo "Runner is up and running - the workflow can now pick up jobs."
+    else
+      echo "ERROR: runner registration failed. Double-check the token and try again."
+    fi
+  else
+    echo "Skipping runner registration for now."
+    echo "To register it later, run:"
+    echo "  docker exec -e ACTIONS_RUNNER_INPUT_URL=https://github.com/$TARGET_REPO \\"
+    echo "    -e ACTIONS_RUNNER_INPUT_NAME=$ADV_RUNNER_NAME \\"
+    echo "    -e ACTIONS_RUNNER_INPUT_TOKEN=<token> \\"
+    echo "    -e ACTIONS_RUNNER_INPUT_LABELS=self-hosted,bonsai \\"
+    echo "    $CONTAINER_NAME /opt/gh-runner/config.sh --unattended --no-prompt"
+    echo "  docker exec -d $CONTAINER_NAME /opt/gh-runner/run.sh"
+  fi
 fi
 
 # --- 7. Verify the agent runtime --------------------------------------------
+section "Verify the agent"
 if [ -n "${DOCKER_LLM_ENVS[*]:-}" ]; then
-  echo ""
   echo "Running a test query to verify the LLM connection..."
   sleep 3
   if TEST_OUT="$(docker exec "$CONTAINER_NAME" opencode run "Reply with exactly the word: hello" 2>&1)"; then
@@ -328,7 +380,6 @@ if [ -n "${DOCKER_LLM_ENVS[*]:-}" ]; then
     echo "    docker logs -f $CONTAINER_NAME"
   fi
 else
-  echo ""
   echo "Note: no local LLM configured; agent will use OpenCode's free models."
 fi
 
@@ -349,11 +400,10 @@ echo "      docker stop $CONTAINER_NAME && docker rm $CONTAINER_NAME"
 echo "      (also delete the runner: repo settings -> Actions -> Runners -> Delete)"
 
 # --- 8. Optional: install into the target repo --------------------------------
-echo ""
+section "Install the workflow into your repo"
 echo "I can install the workflow into a local checkout of $TARGET_REPO now."
 read -rp "Install it now? [Y/n]: " DO_INSTALL
 if [[ "$DO_INSTALL" =~ ^[Nn]$ ]]; then
-  echo ""
   echo "Skipped. You can do this later with:"
   echo "    $REPO_DIR/bonsai/scripts/install.sh /path/to/local-checkout $AGENT_LOGIN"
   echo ""
