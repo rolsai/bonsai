@@ -1,0 +1,45 @@
+name: Bonsai
+
+# Captures GitHub events and hands them to the Bonsai agent running on a
+# self-hosted runner (a Docker container on your machine). The workflow job
+# does exactly one thing: append the event to the local queue. The agent
+# itself (OpenCode) picks the event up from the queue and acts on GitHub.
+
+on:
+  issues:
+    types: [opened, edited, reopened, closed]
+  issue_comment:
+    types: [created, edited, deleted]
+  pull_request:
+    types: [opened, synchronize, reopened, closed, ready_for_review, converted_to_draft]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  capture-event:
+    # The self-hosted runner carries the extra label "bonsai" (added by
+    # setup.sh when the runner is configured).
+    runs-on: [self-hosted, bonsai]
+
+    steps:
+      - name: Enqueue event (skip the agent's own actions)
+        env:
+          BONSAI_EVENT_NAME: ${{ github.event_name }}
+          BONSAI_EVENT_JSON: ${{ toJSON(event) }}
+        run: |
+          # The agent's login is baked into the container environment by
+          # setup.sh. Events the agent itself caused are NOT enqueued, so
+          # the agent never reacts to its own comments. Human events always
+          # pass through and re-wake the agent.
+          if [ -n "${BONSAI_AGENT_LOGIN:-}" ] && [ "$BONSAI_AGENT_LOGIN" = "${{ github.event.sender.login }}" ]; then
+            echo "Event caused by the agent itself (${{ github.event.sender.login }}) - not enqueuing."
+            exit 0
+          fi
+          printf '%s' "$BONSAI_EVENT_JSON" | python3 /opt/bonsai/enqueue.py
