@@ -5,6 +5,56 @@ The GitHub Actions workflow pipes the event JSON (via ``toJSON(event)``) on
 stdin; ``BONSAI_EVENT_NAME`` carries the triggering event name (issues,
 issue_comment, pull_request, ...). One row is appended to the ``events``
 table with status ``pending``.
+
+Example events (abridged, real payloads are much larger)::
+
+    # issues / opened  (a new issue)
+    {
+      "action": "opened",
+      "repository": {"full_name": "rolsai/demo"},
+      "sender":     {"login": "alice"},
+      "issue":      {"number": 7, "title": "Crash on save",
+                     "html_url": "https://github.com/rolsai/demo/issues/7"}
+    }
+
+    # issue_comment / created  (a new comment on an issue)
+    {
+      "action": "created",
+      "repository": {"full_name": "rolsai/demo"},
+      "sender":     {"login": "bob"},
+      "issue":      {"number": 7, "html_url": "https://github.com/rolsai/demo/issues/7"},
+      "comment":    {"id": 99, "body": "I can reproduce this on macOS.",
+                     "html_url": "https://github.com/rolsai/demo/issues/7#issuecomment-99"}
+    }
+
+    # pull_request / opened  (a new PR)
+    {
+      "action": "opened",
+      "repository": {"full_name": "rolsai/demo"},
+      "sender":     {"login": "alice"},
+      "pull_request": {"number": 12, "title": "Fix save crash",
+                       "html_url": "https://github.com/rolsai/demo/pull/12",
+                       "head": {"sha": "abc123"}, "state": "open"}
+    }
+
+    # pull_request_review_comment / created  (an inline review comment)
+    {
+      "action": "created",
+      "repository": {"full_name": "rolsai/demo"},
+      "sender":     {"login": "bob"},
+      "pull_request": {"number": 12, "html_url": "https://github.com/rolsai/demo/pull/12"},
+      "comment":    {"id": 123, "path": "src/save.py", "body": "What about the edge case?",
+                     "html_url": "https://github.com/rolsai/demo/pull/12#discussion_r123"}
+    }
+
+    # pull_request / closed  (with merged=true when the PR was merged)
+    {
+      "action": "closed",
+      "repository": {"full_name": "rolsai/demo"},
+      "sender":     {"login": "alice"},
+      "pull_request": {"number": 12, "html_url": "https://github.com/rolsai/demo/pull/12",
+                       "state": "closed", "merged": true}
+    }
 """
 
 import json

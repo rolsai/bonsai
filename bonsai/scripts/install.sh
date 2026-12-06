@@ -19,7 +19,7 @@ TARGET_DIR="$1"
 AGENT_LOGIN="${2:-}"
 BRANCH="${3:-bonsai/install-v1}"
 
-# The bonsai repo root is two levels up from this script (harness/scripts/).
+# The bonsai repo root is two levels up from this script (bonsai/scripts/).
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if [ ! -d "$TARGET_DIR/.git" ]; then

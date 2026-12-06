@@ -2,8 +2,13 @@ name: Bonsai
 
 # Captures GitHub events and hands them to the Bonsai agent running on a
 # self-hosted runner (a Docker container on your machine). The workflow job
-# does exactly one thing: append the event to the local queue. The agent
-# itself (OpenCode) picks the event up from the queue and acts on GitHub.
+# appends the event to the local queue; the agent (OpenCode) picks it up and
+# acts on GitHub.
+#
+# The agent's own actions are skipped: the agent identity is read from
+# `.github/bonsai/config.json` (installed into the repo) and any event whose
+# sender matches it is not enqueued, so the agent never reacts to itself.
+# Human events (issues, comments, PRs, merges) always pass through.
 
 on:
   issues:
@@ -29,17 +34,24 @@ jobs:
     runs-on: [self-hosted, bonsai]
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Load agent identity
+        id: identity
+        run: |
+          if [ -f .github/bonsai/config.json ]; then
+            LOGIN="$(python3 -c "import json; print(json.load(open('.github/bonsai/config.json')).get('agent_login',''))")"
+            echo "agent_login=$LOGIN" >> "$GITHUB_OUTPUT"
+          else
+            echo "agent_login=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Enqueue event (skip the agent's own actions)
+        if: env.agent_login == '' || env.agent_login != github.event.sender.login
         env:
+          agent_login: ${{ steps.identity.outputs.agent_login }}
           BONSAI_EVENT_NAME: ${{ github.event_name }}
           BONSAI_EVENT_JSON: ${{ toJSON(event) }}
         run: |
-          # The agent's login is baked into the container environment by
-          # setup.sh. Events the agent itself caused are NOT enqueued, so
-          # the agent never reacts to its own comments. Human events always
-          # pass through and re-wake the agent.
-          if [ -n "${BONSAI_AGENT_LOGIN:-}" ] && [ "$BONSAI_AGENT_LOGIN" = "${{ github.event.sender.login }}" ]; then
-            echo "Event caused by the agent itself (${{ github.event.sender.login }}) - not enqueuing."
-            exit 0
-          fi
           printf '%s' "$BONSAI_EVENT_JSON" | python3 /opt/bonsai/enqueue.py

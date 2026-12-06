@@ -57,12 +57,29 @@ GW=$(ip route show default | awk '{print $3}')
 echo "0.0.0.0 host.docker.internal $GW" | sudo tee -a /etc/hosts
 ```
 
-## 3. What `setup.sh` writes for OpenCode
+## 3. How `setup.sh` configures OpenCode
 
-When you enter the endpoint + model id in `setup.sh`, the container's
-entrypoint generates OpenCode's global config
-(`~/.config/opencode/opencode.json`) with a **custom OpenAI-compatible
-provider** and explicitly enables tools:
+### Auto-detection from your endpoint
+
+You only need to paste the endpoint — for example the full
+`http://host.docker.internal:8000/v1/chat/completions` URL. `setup.sh` will:
+
+1. Normalise the URL to its base (strip `/chat/completions` and trailing
+   slashes), so `.../v1/chat/completions` becomes `.../v1`.
+2. **Ping `{base}/models`** (sending your API key if you provided one).
+3. If the server lists exactly one model, it is selected automatically. If it
+   lists several, you pick one from the printed list.
+4. Capture the **model id** (e.g. `Qwen/Qwen3-Coder-30B-A3B-Instruct`) and,
+   when the server reports it, the **context length** (`max_model_len` or
+   similar fields); otherwise it falls back to `131072`.
+5. If the model list can't be fetched, it falls back to asking for the model
+   id and limits manually.
+6. **Pressing Enter to skip the endpoint entirely** is supported: the agent
+   then runs on OpenCode's built-in free models instead of your local LLM.
+
+With the endpoint + model id in hand, the container's entrypoint generates
+OpenCode's global config (`~/.config/opencode/opencode.json`) with a **custom
+OpenAI-compatible provider** and explicitly enables tools:
 
 ```jsonc
 {
@@ -102,11 +119,19 @@ Details that matter:
 
 ## 4. Verify connectivity
 
-After `setup.sh` completes, before any GitHub events:
+`setup.sh` verifies the connection **automatically** right after the
+container starts: it sends a test query through OpenCode
+(`opencode run "Reply with exactly the word: hello"`) and reports success or
+a pointer to the container logs.
+
+You can also verify manually, before any GitHub events arrive:
 
 ```bash
 # From the container, confirm the LLM is reachable:
 docker exec -it <container> curl -s http://host.docker.internal:8000/v1/models
+
+# Send a test query yourself:
+docker exec -it <container> opencode run "Reply with exactly the word: hello"
 ```
 
 And check that the generated config looks right:

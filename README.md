@@ -49,11 +49,15 @@ GitHub event                    local machine
 ## What gets installed in your repository
 
 Bonsai is designed to be installed into **any** repository by **copying two
-small files** (`harness/scripts/install.sh` does this for you, then commits and
+small files** (`bonsai/scripts/install.sh` does this for you, then commits and
 pushes a branch and tells you which PR to open):
 
 - `.github/workflows/bonsai.yml` — the event-capture workflow
-- `.github/bonsai/config.json` — agent identity (and, in later versions, agent policy)
+- `.github/bonsai/config.json` — agent identity: `agent_login` is the GitHub
+  login the agent acts as (e.g. `my-app[bot]`). The workflow reads this file
+  and **skips events caused by the agent itself**, so it never reacts to its
+  own comments while still reacting to yours. (In later versions this file
+  also carries agent policy.)
 
 Everything else — the runner, the queue, the listener, the agent runtime — lives
 inside one Docker container on your machine and is set up by a single script.
@@ -73,8 +77,8 @@ bonsai/
 │   ├── workflows/
 │   │   └── bonsai.yml        ← workflow that captures GitHub events
 │   └── bonsai/
-│       └── config.json       ← agent identity (copied on install)
-├── harness/
+│       └── config.json       ← agent identity (agent_login), read by the workflow
+├── bonsai/
 │   ├── Dockerfile            ← ubuntu image: runner + opencode + gh + python
 │   ├── entrypoint.sh         ← configures runner, generates opencode config, starts listener
 │   └── scripts/
@@ -113,13 +117,14 @@ The agent needs a GitHub identity to act under. Two options:
   `<app-name>[bot]` — no public user profile, clean separation from you, and
   fine-grained permissions. The harness generates installation tokens from your
   App's PEM key automatically, so the agent (and you) never handle JWTs.
-  Events caused by the App are skipped by the workflow, so the agent never
-  reacts to its own comments.
+  The bot login is recorded in `.github/bonsai/config.json` of the target
+  repo; the workflow skips events sent by that login, so the agent never
+  reacts to its own comments while still reacting to yours.
 - **User account with a PAT.** Simpler (no App registration), but the agent
   acts as a real user account. Create a free bot account, give it a PAT with
   `repo` scope, and add it as a collaborator (admin, so it can register the
-  runner too if you prefer). The agent's login is recorded and its own events
-  are skipped.
+  runner too if you prefer). The bot's login is recorded in
+  `.github/bonsai/config.json` and its own events are skipped the same way.
 
 ## Quick start
 
@@ -127,26 +132,28 @@ From a checkout of this repository:
 
 ```bash
 # 1. Set up your local environment (Docker, runner, agent auth, LLM endpoint)
-./harness/scripts/setup.sh
+./bonsai/scripts/setup.sh
 
 # 2. Install the harness into a target repository
 #    (setup.sh offers this at the end; you can also run it standalone)
-./harness/scripts/install.sh /path/to/your-repo
+./bonsai/scripts/install.sh /path/to/your-repo
 ```
 
 `setup.sh` walks you through:
 
 1. the **target repository** (`owner/repo`)
 2. **your PAT** (admin on the repo) — used to register the self-hosted runner
-3. the **agent identity**:
+3. the **agent identity** (guided, step by step):
    - GitHub App: the **App ID**, **Installation ID**, and path to the **PEM** private key
      - or — a bot/user **login** and **PAT**
-4. the **LLM endpoint** (e.g. `http://host.docker.internal:8000/v1`) and **model id**
-   (see [docs/LLM.md](docs/LLM.md))
+4. the **LLM endpoint** (e.g. `http://host.docker.internal:8000/v1`). The script
+   **pings `{endpoint}/models`** and auto-detects the model id and context
+   length for you. Leave it empty to use OpenCode's built-in free models.
 5. optionally the **API key** for the LLM, if it requires one
 
 It then builds the Docker image, starts the container, configures the runner,
-and (optionally) installs the workflow into your target repo on a new branch —
+**sends a test query to the agent to verify the LLM connection**, and
+(optionally) installs the workflow into your target repo on a new branch —
 you open the PR it suggests to enable Bonsai.
 
 ## Operating the container
@@ -184,10 +191,13 @@ All behaviour is controlled by environment variables on the container:
 | `BONSAI_APP_ID` | app mode | The GitHub App ID |
 | `BONSAI_INSTALLATION_ID` | app mode | The installation ID on the target repo |
 | `BONSAI_APP_PEM_FILE` | app mode | Path to the App PEM key (mounted at `/opt/bonsai/app.pem`) |
-| `BONSAI_AGENT_LOGIN` | yes | GitHub login the agent acts as (e.g. `bonsai-bot` or `my-app[bot]`); events by this login are skipped |
 | `BONSAI_AGENT_TOKEN` | pat mode | The agent's PAT |
-| `BONSAI_LLM_URL` | yes | OpenAI-compatible endpoint, e.g. `http://host.docker.internal:8000/v1` |
-| `BONSAI_LLM_MODEL_ID` | yes | Model id as served by the LLM |
+| `BONSAI_LLM_URL` | no | OpenAI-compatible endpoint, e.g. `http://host.docker.internal:8000/v1`. If empty, the agent uses OpenCode's built-in free models. |
+| `BONSAI_LLM_MODEL_ID` | no | Model id as served by the LLM |
+
+> The agent's **login** (used to skip its own events) is **not** a container
+> env var — it lives in `.github/bonsai/config.json` in the target repo, which
+> the workflow reads on every run.
 | `BONSAI_LLM_NAME` | no | Display name for the model |
 | `BONSAI_LLM_CONTEXT` | no | Context window size (default `131072`) |
 | `BONSAI_LLM_OUTPUT` | no | Max output tokens (default `8192`) |
