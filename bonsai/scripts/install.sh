@@ -2,8 +2,9 @@
 # ---------------------------------------------------------------------------
 # Install the Bonsai harness into a target repository.
 #
-# Copies the workflow + config into the target repo, commits on a new branch,
-# pushes the branch, and prints a hint for opening the PR.
+# Copies the workflow into the target repo (filling in the agent login),
+# commits on a new branch, pushes the branch, and prints a hint for
+# opening the PR.
 #
 # Usage:
 #   install.sh <path-to-repo> [agent-login] [branch-name]
@@ -46,20 +47,26 @@ fi
 
 git -C "$TARGET_DIR" checkout -b "$BRANCH"
 
-mkdir -p "$TARGET_DIR/.github/workflows" "$TARGET_DIR/.github/bonsai"
+mkdir -p "$TARGET_DIR/.github/workflows"
 cp "$SOURCE_DIR/.github/workflows/bonsai.yml" "$TARGET_DIR/.github/workflows/bonsai.yml"
 
+# Fill in the agent login in the installed workflow (empty in the template),
+# so the workflow can skip the agent's own events.
 if [ -n "$AGENT_LOGIN" ]; then
-  printf '{\n  "agent_login": "%s"\n}\n' "$AGENT_LOGIN" > "$TARGET_DIR/.github/bonsai/config.json"
+  TMP_FILE="$(mktemp)"
+  sed "s/agent_login: \"\"/agent_login: \"$AGENT_LOGIN\"/" \
+    "$TARGET_DIR/.github/workflows/bonsai.yml" > "$TMP_FILE"
+  mv "$TMP_FILE" "$TARGET_DIR/.github/workflows/bonsai.yml"
+  echo "Filled agent_login='$AGENT_LOGIN' into .github/workflows/bonsai.yml"
 else
-  cp "$SOURCE_DIR/.github/bonsai/config.json" "$TARGET_DIR/.github/bonsai/config.json"
+  echo "No agent login given; agent_login stays empty and every event is captured."
 fi
 
-git -C "$TARGET_DIR" add .github/workflows/bonsai.yml .github/bonsai/config.json
+git -C "$TARGET_DIR" add .github/workflows/bonsai.yml
 git -C "$TARGET_DIR" commit -m "chore: add Bonsai agentic harness (v1)
 
 - .github/workflows/bonsai.yml: captures GitHub events on a self-hosted runner
-- .github/bonsai/config.json: agent identity (agent_login) for self-event skipping"
+- agent_login variable: agent identity for self-event skipping (filled in at install time)"
 
 git -C "$TARGET_DIR" push -u origin "$BRANCH"
 

@@ -5,10 +5,16 @@ name: Bonsai
 # appends the event to the local queue; the agent (OpenCode) picks it up and
 # acts on GitHub.
 #
-# The agent's own actions are skipped: the agent identity is read from
-# `.github/bonsai/config.json` (installed into the repo) and any event whose
-# sender matches it is not enqueued, so the agent never reacts to itself.
-# Human events (issues, comments, PRs, merges) always pass through.
+# The agent's own actions are skipped via the agent_login variable below:
+# it is the GitHub login the agent acts as (e.g. my-app[bot]) and
+# install.sh fills it in for you. Any event whose sender matches it is not
+# enqueued, so the agent never reacts to itself. Leave it empty to capture
+# every event. Human events (issues, comments, PRs, merges) always pass through.
+
+# GitHub login of the agent (e.g. my-app[bot]). install.sh fills this in
+# when the workflow is installed into a repository; empty = no skipping.
+env:
+  agent_login: ""
 
 on:
   issues:
@@ -34,23 +40,9 @@ jobs:
     runs-on: [self-hosted, bonsai]
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Load agent identity
-        id: identity
-        run: |
-          if [ -f .github/bonsai/config.json ]; then
-            LOGIN="$(python3 -c "import json; print(json.load(open('.github/bonsai/config.json')).get('agent_login',''))")"
-            echo "agent_login=$LOGIN" >> "$GITHUB_OUTPUT"
-          else
-            echo "agent_login=" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Enqueue event (skip the agent's own actions)
         if: env.agent_login == '' || env.agent_login != github.event.sender.login
         env:
-          agent_login: ${{ steps.identity.outputs.agent_login }}
           BONSAI_EVENT_NAME: ${{ github.event_name }}
           BONSAI_EVENT_JSON: ${{ toJSON(event) }}
         run: |

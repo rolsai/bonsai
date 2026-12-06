@@ -118,8 +118,8 @@ APPGUIDE
     exit 1
   fi
   read -rp "Agent login (the bot identity, e.g. my-app[bot]): " AGENT_LOGIN
-  echo "This login is written into .github/bonsai/config.json of $TARGET_REPO"
-  echo "when the harness is installed - the workflow skips the agent's own events."
+  echo "This login is filled into the installed workflow's agent_login variable"
+  echo "for $TARGET_REPO - the workflow skips the agent's own events."
   DOCKER_EXTRA_ENVS+=(
     -e BONSAI_AUTH_MODE=app
     -e "BONSAI_APP_ID=$APP_ID"
@@ -138,8 +138,8 @@ elif [ "$AUTH_CHOICE" = "2" ]; then
        Admin recommended so it can open PRs)
 BOTGUIDE
   read -rp "Agent GitHub login: " AGENT_LOGIN
-  echo "This login is written into .github/bonsai/config.json of $TARGET_REPO"
-  echo "when the harness is installed - the workflow skips the agent's own events."
+  echo "This login is filled into the installed workflow's agent_login variable"
+  echo "for $TARGET_REPO - the workflow skips the agent's own events."
   read -rsp "Agent GitHub PAT (repo scope): " AGENT_TOKEN
   echo ""
   STATUS="$(curl -s -o /dev/null -w '%{http_code}' \
@@ -350,11 +350,18 @@ echo "      (also delete the runner: repo settings -> Actions -> Runners -> Dele
 
 # --- 8. Optional: install into the target repo --------------------------------
 echo ""
-read -rp "Install the workflow into a local checkout of $TARGET_REPO now? [Y/n]: " DO_INSTALL
-if [[ ! "$DO_INSTALL" =~ ^[Nn]$ ]]; then
-  read -rp "Path to the local checkout (absolute): " TARGET_DIR
-  "$REPO_DIR/bonsai/scripts/install.sh" "$TARGET_DIR" "$AGENT_LOGIN"
+echo "I can install the workflow into a local checkout of $TARGET_REPO now."
+read -rp "Install it now? [Y/n]: " DO_INSTALL
+if [[ "$DO_INSTALL" =~ ^[Nn]$ ]]; then
+  echo ""
+  echo "Skipped. You can do this later with:"
+  echo "    $REPO_DIR/bonsai/scripts/install.sh /path/to/local-checkout $AGENT_LOGIN"
+  echo ""
+  echo "All set. Container '$CONTAINER_NAME' is running for $TARGET_REPO."
+  exit 0
 fi
+read -rp "Path to the local checkout of $TARGET_REPO (absolute): " TARGET_DIR
+"$REPO_DIR/bonsai/scripts/install.sh" "$TARGET_DIR" "$AGENT_LOGIN"
 
 echo ""
 echo "All set. Open the suggested PR, and Bonsai will start acting on GitHub events for $TARGET_REPO."

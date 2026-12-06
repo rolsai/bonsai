@@ -14,6 +14,38 @@ quiet when nothing needs to be done.
 GitHub is the only interface. The human talks to the agent through issues and
 comments; the agent talks back the same way.
 
+## Quick start
+
+From a checkout of this repository:
+
+```bash
+# 1. Set up your local environment (Docker, runner, agent auth, LLM endpoint)
+./bonsai/scripts/setup.sh
+
+# 2. Install the harness into a target repository
+#    (setup.sh offers this at the end; you can also run it standalone)
+./bonsai/scripts/install.sh /path/to/your-repo
+```
+
+`setup.sh` walks you through:
+
+1. the **target repository** (`owner/repo`)
+2. **your PAT** (admin on the repo) — used to register the self-hosted runner
+3. the **agent identity** (guided, step by step):
+   - GitHub App: the **App ID**, **Installation ID**, and path to the **PEM** private key
+     - or — a bot/user **login** and **PAT**
+4. the **LLM endpoint** (e.g. `http://host.docker.internal:8000/v1`). The script
+   **pings `{endpoint}/models`** and auto-detects the model id and context
+   length for you. Leave it empty to use OpenCode's built-in free models.
+5. optionally the **API key** for the LLM, if it requires one
+6. optionally a few **container tuning knobs** (runner name, queue poll
+   interval, agent run timeout, LLM max output tokens)
+
+It then builds the Docker image, starts the container, configures the runner,
+**sends a test query to the agent to verify the LLM connection**, offers to
+**run the install into a local checkout of your repo** (asking you for its path),
+and prints the PR you should open to enable Bonsai.
+
 ## How it works
 
 ```text
@@ -48,25 +80,24 @@ GitHub event                    local machine
 
 ## What gets installed in your repository
 
-Bonsai is designed to be installed into **any** repository by **copying two
-small files** (`bonsai/scripts/install.sh` does this for you, then commits and
-pushes a branch and tells you which PR to open):
+Bonsai is designed to be installed into **any** repository by **copying a
+single workflow file** (`bonsai/scripts/install.sh` does this for you, then
+commits and pushes a branch and tells you which PR to open):
 
-- `.github/workflows/bonsai.yml` — the event-capture workflow
-- `.github/bonsai/config.json` — agent identity: `agent_login` is the GitHub
-  login the agent acts as (e.g. `my-app[bot]`). The workflow reads this file
-  and **skips events caused by the agent itself**, so it never reacts to its
-  own comments while still reacting to yours. (In later versions this file
-  also carries agent policy.)
+- `.github/workflows/bonsai.yml` — the event-capture workflow. Its
+  `agent_login` variable holds the GitHub login the agent acts as (e.g.
+  `my-app[bot]`); `install.sh` fills it in for you. The workflow
+  **skips events caused by the agent itself**, so it never reacts to its
+  own comments while still reacting to yours.
 
-Everything else — the runner, the queue, the listener, the agent runtime — lives
-inside one Docker container on your machine and is set up by a single script.
+Everything else — the runner, the queue, the listener, the agent runtime —
+lives inside one Docker container on your machine and is set up by a single
+script.
 
 > **Why copy instead of submodule?** GitHub Actions only reads workflows from
 > the repository's root `.github/workflows/` directory, so a submodule cannot
-> carry the workflow by itself. Copying two files keeps the consumer repo clean,
-> version-pinned, and easy to review. (Submodules remain usable in v2 for
-> versioning the agent policies, with the workflow still copied in.)
+> carry the workflow by itself. Copying the file keeps the consumer repo clean,
+> version-pinned, and easy to review.
 
 ## Repository layout
 
@@ -74,10 +105,8 @@ inside one Docker container on your machine and is set up by a single script.
 bonsai/
 ├── README.md                  ← you are here
 ├── .github/
-│   ├── workflows/
-│   │   └── bonsai.yml        ← workflow that captures GitHub events
-│   └── bonsai/
-│       └── config.json       ← agent identity (agent_login), read by the workflow
+│   └── workflows/
+│       └── bonsai.yml        ← workflow that captures GitHub events (agent_login inside)
 ├── bonsai/
 │   ├── Dockerfile            ← ubuntu image: runner + opencode + gh + python
 │   ├── entrypoint.sh         ← configures runner, generates opencode config, starts listener
@@ -86,7 +115,7 @@ bonsai/
 │       ├── listener.py       ← polls the queue, drives opencode
 │       ├── gh_token.py       ← mints GitHub App installation tokens
 │       ├── setup.sh          ← interactive local setup (build, run, install)
-│       └── install.sh        ← copies workflow+config into a target repo
+│       └── install.sh        ← copies the workflow into a target repo
 ```
 
 ## Prerequisites
@@ -116,46 +145,14 @@ The agent needs a GitHub identity to act under. Two options:
   `<app-name>[bot]` — no public user profile, clean separation from you, and
   fine-grained permissions. The harness generates installation tokens from your
   App's PEM key automatically, so the agent (and you) never handle JWTs.
-  The bot login is recorded in `.github/bonsai/config.json` of the target
-  repo; the workflow skips events sent by that login, so the agent never
-  reacts to its own comments while still reacting to yours.
+  The bot login is filled into the `agent_login` variable of the installed
+  workflow in the target repo; the workflow skips events sent by that login, so
+  the agent never reacts to its own comments while still reacting to yours.
 - **User account with a PAT.** Simpler (no App registration), but the agent
   acts as a real user account. Create a free bot account, give it a PAT with
   `repo` scope, and add it as a collaborator (admin, so it can register the
-  runner too if you prefer). The bot's login is recorded in
-  `.github/bonsai/config.json` and its own events are skipped the same way.
-
-## Quick start
-
-From a checkout of this repository:
-
-```bash
-# 1. Set up your local environment (Docker, runner, agent auth, LLM endpoint)
-./bonsai/scripts/setup.sh
-
-# 2. Install the harness into a target repository
-#    (setup.sh offers this at the end; you can also run it standalone)
-./bonsai/scripts/install.sh /path/to/your-repo
-```
-
-`setup.sh` walks you through:
-
-1. the **target repository** (`owner/repo`)
-2. **your PAT** (admin on the repo) — used to register the self-hosted runner
-3. the **agent identity** (guided, step by step):
-   - GitHub App: the **App ID**, **Installation ID**, and path to the **PEM** private key
-     - or — a bot/user **login** and **PAT**
-4. the **LLM endpoint** (e.g. `http://host.docker.internal:8000/v1`). The script
-   **pings `{endpoint}/models`** and auto-detects the model id and context
-   length for you. Leave it empty to use OpenCode's built-in free models.
-5. optionally the **API key** for the LLM, if it requires one
-6. optionally a few **container tuning knobs** (runner name, queue poll
-   interval, agent run timeout, LLM max output tokens)
-
-It then builds the Docker image, starts the container, configures the runner,
-**sends a test query to the agent to verify the LLM connection**, and
-(optionally) installs the workflow into your target repo on a new branch —
-you open the PR it suggests to enable Bonsai.
+  runner too if you prefer). The bot's login is filled into the workflow's
+  `agent_login` variable and its own events are skipped the same way.
 
 ## Operating the container
 
@@ -186,8 +183,8 @@ All behaviour is controlled by environment variables on the container:
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `BONSAI_REPO` | yes | `owner/repo` the runner is configured for |
-| `BONSAI_RUNNER_NAME` | no | Runner name shown in GitHub's runner list (default `bonsai-runner`) |
-| `BONSAI_ADMIN_TOKEN` | yes | Your PAT, used only to register the self-hosted runner |
+| `BONSAI_RUNNER_NAME` | no | Runner name shown in GitHub's runner list |
+| `BONSAI_ADMIN_TOKEN` | no* | Your PAT, used only to register the self-hosted runner (can be skipped — see the manual registration guide in `setup.sh`) |
 | `BONSAI_AUTH_MODE` | no | `app` (default) or `pat` |
 | `BONSAI_APP_ID` | app mode | The GitHub App ID |
 | `BONSAI_INSTALLATION_ID` | app mode | The installation ID on the target repo |
@@ -195,10 +192,6 @@ All behaviour is controlled by environment variables on the container:
 | `BONSAI_AGENT_TOKEN` | pat mode | The agent's PAT |
 | `BONSAI_LLM_URL` | no | OpenAI-compatible endpoint, e.g. `http://host.docker.internal:8000/v1`. If empty, the agent uses OpenCode's built-in free models. |
 | `BONSAI_LLM_MODEL_ID` | no | Model id as served by the LLM |
-
-> The agent's **login** (used to skip its own events) is **not** a container
-> env var — it lives in `.github/bonsai/config.json` in the target repo, which
-> the workflow reads on every run.
 | `BONSAI_LLM_NAME` | no | Display name for the model |
 | `BONSAI_LLM_CONTEXT` | no | Context window size (default `131072`) |
 | `BONSAI_LLM_OUTPUT` | no | Max output tokens (default `8192`) |
@@ -206,14 +199,12 @@ All behaviour is controlled by environment variables on the container:
 | `BONSAI_POLL_INTERVAL` | no | Queue poll interval in seconds (default `5`) |
 | `BONSAI_RUN_TIMEOUT` | no | Max seconds for one agent run (default `1800`) |
 
+\* Skippable: if you skip the PAT in `setup.sh`, the container still starts and you can register the self-hosted runner manually (the setup script prints a guide).
+
+> Note: the agent's **login** (used to skip its own events) is **not** a container env var. It is the `agent_login` variable inside the installed workflow file (`.github/workflows/bonsai.yml`), which the workflow reads on every run. `install.sh` fills it in for you.
+
 ## Roadmap
 
-- **v1** — this release: single agent, event-driven, local SQLite queue, one repo per container.
-- **v2** — multiple agents with explicit roles (e.g. an organizer that opens issues, and resolvers that pick them up), agent-to-agent coordination over the local queue, and richer context/rules for each agent.
-
-## Notes & limitations
-
-- One container per target repository (the runner is configured per repo).
-- The agent works on a fresh checkout per event; long-running local state is not preserved between events.
-- The LLM must support tool calling for the agent to drive GitHub actions reliably.
-- The self-hosted runner is registered with a user token, so treat the container and its tokens as sensitive.
+**v1** (this release) is a single, event-driven agent working out of a local
+SQLite queue, with one container per repository. Everything is configured by
+`setup.sh`, and the agent is driven by a compact prompt plus the `gh` CLI.
