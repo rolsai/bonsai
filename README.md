@@ -16,15 +16,10 @@ comments; the agent talks back the same way.
 
 ## Quick start
 
-From a checkout of this repository:
+From a checkout of this repository, just run:
 
 ```bash
-# 1. Set up your local environment (Docker, runner, agent auth, LLM endpoint)
 ./bonsai/scripts/setup.sh
-
-# 2. Install the harness into a target repository
-#    (setup.sh offers this at the end; you can also run it standalone)
-./bonsai/scripts/install.sh /path/to/your-repo
 ```
 
 `setup.sh` walks you through:
@@ -42,9 +37,10 @@ From a checkout of this repository:
    interval, agent run timeout, LLM max output tokens)
 
 It then builds the Docker image, starts the container, configures the runner,
-**sends a test query to the agent to verify the LLM connection**, offers to
-**run the install into a local checkout of your repo** (asking you for its path),
-and prints the PR you should open to enable Bonsai.
+**sends a test query to the agent to verify the LLM connection**, and offers to
+**install the workflow into a local checkout of your repo** (asking you for its
+path). If you decline, you can install it later with
+`./bonsai/scripts/install.sh /path/to/your-repo`.
 
 ## How it works
 
