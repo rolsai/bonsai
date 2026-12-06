@@ -76,8 +76,8 @@ GitHub event                    local machine
 
 ## What gets installed in your repository
 
-Bonsai is designed to be installed into **any** repository by **copying a
-single workflow file** (`bonsai/scripts/install.sh` does this for you, then
+Bonsai is designed to be installed into **any** repository by **copying**
+a single workflow file (`bonsai/scripts/install.sh` does this for you, then
 commits and pushes a branch and tells you which PR to open):
 
 - `.github/workflows/bonsai.yml` — the event-capture workflow. Its
