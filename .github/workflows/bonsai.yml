@@ -51,7 +51,7 @@ jobs:
         # says: the agent never reacts to its own events even if its login is
         # listed in allowed_senders. With an allowlist, only listed logins
         # (other than the agent) can trigger the agent.
-        if: env.agent_login != github.event.sender.login && (env.allowed_senders == '' || contains(concat(',', env.allowed_senders, ','), concat(',', github.event.sender.login, ',')))
+        if: env.agent_login != github.event.sender.login && (env.allowed_senders == '' || contains(format(',{0},', env.allowed_senders), format(',{0},', github.event.sender.login)))
         env:
           BONSAI_EVENT_NAME: ${{ github.event_name }}
         # The runner stores the full event payload in the file at
