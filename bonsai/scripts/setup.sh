@@ -34,12 +34,13 @@ b64url() {
 }
 
 # Mint a short-lived GitHub App JWT signed with the app's PEM private key.
+# "iss" must be the App ID - GitHub rejects the token without it.
 # Uses openssl only, so no Python cryptography dependency on the host.
 app_jwt() {
-  local pem="$1" now header payload signing_input sig
+  local app_id="$1" pem="$2" now header payload signing_input sig
   now="$(date -u +%s)"
   header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)"
-  payload="$(printf '%s' "{\"iat\":$((now - 60)),\"exp\":$((now + 599))}" | b64url)"
+  payload="$(printf '%s' "{\"iss\":\"$app_id\",\"iat\":$((now - 60)),\"exp\":$((now + 599))}" | b64url)"
   signing_input="${header}.${payload}"
   sig="$(printf '%s' "$signing_input" | openssl dgst -sha256 -sign "$pem" | b64url)"
   printf '%s.%s' "$signing_input" "$sig"
@@ -150,17 +151,19 @@ APPGUIDE
   # From here on we can ask the GitHub API for the details ourselves:
   # a short-lived JWT minted from the App ID + PEM authenticates the calls.
   echo "Verifying the GitHub App (id: $APP_ID) and fetching its details..."
-  APP_JWT="$(app_jwt "$PEM_FILE")" || APP_JWT=""
-  APP_JSON="$(curl -fsS -H "Authorization: Bearer $APP_JWT" https://api.github.com/app 2>/dev/null)" || APP_JSON=""
-  APP_NAME=""
-  if [ -n "$APP_JSON" ]; then
-    APP_NAME="$(printf '%s' "$APP_JSON" | python3 -c '
+  APP_JWT="$(app_jwt "$APP_ID" "$PEM_FILE")" || APP_JWT=""
+  APP_RESP="$(curl -s -H "Authorization: Bearer $APP_JWT" -H 'Accept: application/vnd.github+json' https://api.github.com/app 2>/dev/null)" || APP_RESP=""
+  APP_NAME="$(printf '%s' "$APP_RESP" | python3 -c '
 import json, sys
 try: print(json.load(sys.stdin).get("name", ""))
 except Exception: print("")')"
+  if [ -n "$APP_NAME" ]; then
     echo "GitHub App found: $APP_NAME (the agent acts as ${APP_NAME}[bot])"
   else
     echo "WARNING: could not verify the GitHub App - you will type the details manually."
+    echo "  API response: $(printf '%s' "$APP_RESP" | python3 -c 'import json,sys
+try: d=json.load(sys.stdin); print(d.get("message", d))
+except Exception: print(sys.stdin.read() or "empty")' 2>/dev/null)"
   fi
 
   # Agent login: pre-filled from the API, Enter to accept.
@@ -175,15 +178,17 @@ except Exception: print("")')"
 
   # Installation ID: GET /app/installations, filtered by the target repo owner.
   OWNER="${TARGET_REPO%%/*}"
-  INST_JSON="$(curl -fsS -H "Authorization: Bearer $APP_JWT" "https://api.github.com/app/installations?per_page=100" 2>/dev/null)" || INST_JSON=""
-  INSTALLATION_ID="$(printf '%s' "$INST_JSON" | python3 -c '
+  INST_RESP="$(curl -s -H "Authorization: Bearer $APP_JWT" -H 'Accept: application/vnd.github+json' "https://api.github.com/app/installations?per_page=100" 2>/dev/null)" || INST_RESP=""
+  INSTALLATION_ID="$(printf '%s' "$INST_RESP" | python3 -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
+# The API may return a bare list or an object with total_count + installations.
+insts = d if isinstance(d, list) else d.get("installations", [])
 owner = sys.argv[1].lower()
-for i in d.get("installations", []):
+for i in insts:
     if i.get("account", {}).get("login", "").lower() == owner:
         print(i["id"])
         break
