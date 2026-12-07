@@ -51,8 +51,8 @@ done
 
 if [ $# -lt 1 ]; then
   awk 'NR > 1 {
-    if ($0 ~ /^# /) on = 1
-    if (on && $0 !~ /^# /) exit
+    if ($0 ~ /^#/) on = 1
+    if (on && $0 !~ /^#/) exit
     if (on) { sub(/^# ?/, ""); print }
   }' "$0"
   exit 1
@@ -161,7 +161,6 @@ print("pending=%d processing=%d done=%d failed=%d" % (
     ;;
 
   start)
-    require_up || true
     if container_up; then
       echo "Container $CONTAINER is already running."
     else
@@ -171,8 +170,12 @@ print("pending=%d processing=%d done=%d failed=%d" % (
     ;;
 
   stop)
-    docker stop "$CONTAINER"
-    echo "Container $CONTAINER stopped. Queue is kept on disk."
+    if container_up; then
+      docker stop "$CONTAINER"
+      echo "Container $CONTAINER stopped. Queue is kept on disk."
+    else
+      echo "Container $CONTAINER is already stopped."
+    fi
     ;;
 
   restart)
@@ -222,7 +225,7 @@ for r in rows:
     require_up
     case "$sub" in
       set)
-        ID="$1"; STATUS="$2"
+        ID="${1:-}"; STATUS="${2:-}"
         case "$ID" in ''|*[!0-9]*) echo "ERROR: id must be numeric" >&2; exit 1 ;; esac
         case "$STATUS" in
           pending|processing|done|failed) ;;
@@ -259,12 +262,12 @@ print(f"Cleared {n} row(s) from the queue.")
     require_up
     case "$sub" in
       show)
-        ID="$1"
+        ID="${1:-}"
         case "$ID" in ''|*[!0-9]*) echo "ERROR: event id must be numeric" >&2; exit 1 ;; esac
         de sh -c "test -f /opt/bonsai/logs/event-$ID.log && cat /opt/bonsai/logs/event-$ID.log || echo 'No transcript for event #$ID (file /opt/bonsai/logs/event-$ID.log not found)'"
         ;;
       tail)
-        ID="$1"
+        ID="${1:-}"
         case "$ID" in ''|*[!0-9]*) echo "ERROR: event id must be numeric" >&2; exit 1 ;; esac
         de sh -c "test -f /opt/bonsai/logs/event-$ID.log && tail -n 50 -f /opt/bonsai/logs/event-$ID.log || echo 'No transcript for event #$ID yet'"
         ;;
@@ -277,7 +280,7 @@ print(f"Cleared {n} row(s) from the queue.")
 
   tail)
     require_up
-    TYPE="$1"; NUMBER="$2"
+    TYPE="${1:-}"; NUMBER="${2:-}"
     case "$TYPE" in
       pr|pull_request) TYPE="pull_request" ;;
       issue) ;;

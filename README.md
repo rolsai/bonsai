@@ -42,6 +42,9 @@ It then builds the Docker image, starts the container, configures the runner,
 path). If you decline, you can install it later with
 `./bonsai/scripts/install.sh /path/to/your-repo`.
 
+Once it is up and running, `./bonsai/scripts/manage.sh` is your day-to-day
+control panel for the container — see [Operating the container](#operating-the-container).
+
 ## How it works
 
 ```text
@@ -105,13 +108,15 @@ bonsai/
 │       └── bonsai.yml        ← workflow that captures GitHub events (agent_login inside)
 ├── bonsai/
 │   ├── Dockerfile            ← ubuntu image: runner + opencode + gh + python
-│   ├── entrypoint.sh         ← configures runner, generates opencode config, starts listener
+│   ├── entrypoint.sh         ← configures runner, generates opencode config,
+│   │                           starts runner + listener (listener under a watchdog)
 │   └── scripts/
 │       ├── enqueue.py        ← writes an event into the SQLite queue
 │       ├── listener.py       ← polls the queue, drives opencode
 │       ├── gh_token.py       ← mints GitHub App installation tokens
 │       ├── setup.sh          ← interactive local setup (build, run, install)
-│       └── install.sh        ← copies the workflow into a target repo
+│       ├── install.sh        ← copies the workflow into a target repo
+│       └── manage.sh         ← day-to-day container, queue & agent management
 ```
 
 ## Prerequisites
@@ -152,25 +157,60 @@ The agent needs a GitHub identity to act under. Two options:
 
 ## Operating the container
 
+`./bonsai/scripts/manage.sh` is the day-to-day toolbox for the `bonsai-<repo>`
+container. It condenses the most useful `docker` / `docker exec` commands into
+short, memorable verbs. Running it with no arguments prints the full reference:
+
 ```bash
-# Follow what the agent is doing
-docker logs -f bonsai-<repo-name>
+# Health check: container, runner, listener and queue at a glance
+./bonsai/scripts/manage.sh status
 
-# Peek at the event queue
-docker exec bonsai-<repo-name> python3 -c \
-  'import sqlite3; [print(r) for r in sqlite3.connect("/opt/bonsai/db/bonsai.db").execute("SELECT id, event_name, action, repo_full_name, subject_number, status FROM events ORDER BY id DESC LIMIT 10")]'
+# Container lifecycle (the queue is kept on disk)
+./bonsai/scripts/manage.sh start
+./bonsai/scripts/manage.sh stop
+./bonsai/scripts/manage.sh restart
+./bonsai/scripts/manage.sh destroy --force   # stop + remove; the queue is lost
 
-# Stop / start without losing state (the queue lives on disk in the container)
-docker stop bonsai-<repo-name>
-docker start bonsai-<repo-name>
+# Queue & database
+./bonsai/scripts/manage.sh queue 20           # list the last 20 queue events
+./bonsai/scripts/manage.sh db set 42 pending  # requeue one event
+./bonsai/scripts/manage.sh db clear           # delete every queue row
 
-# Inspect an agent run's transcript
-docker exec bonsai-<repo-name> cat /opt/bonsai/logs/event-42.log
+# Agent run transcripts
+./bonsai/scripts/manage.sh run show 42        # print one run's transcript
+./bonsai/scripts/manage.sh run tail 42        # follow one run live
+./bonsai/scripts/manage.sh tail issue 12      # follow all runs of an issue
+./bonsai/scripts/manage.sh tail pr 7          # ... or of a PR
 
-# Teardown
-docker stop bonsai-<repo-name> && docker rm bonsai-<repo-name>
-# Also remove the runner in GitHub: repo settings → Actions → runners → Delete
+# Listener control
+./bonsai/scripts/manage.sh listener status
+./bonsai/scripts/manage.sh listener stop      # pause; the runner stays up
+./bonsai/scripts/manage.sh listener start     # resume
+./bonsai/scripts/manage.sh listener restart
+
+# Kill the currently running agent
+./bonsai/scripts/manage.sh agent stop        # requeue with: db set <id> pending
+
+# Container logs
+./bonsai/scripts/manage.sh logs 200 -f
 ```
+
+When several bonsai containers run on one machine, target a specific one with
+`-c <name>` or `-R <owner>/<repo>`.
+
+Under the hood, the listener runs under a small watchdog inside the container:
+if it crashes, it is restarted after 5 seconds unless it was deliberately
+paused with `listener stop` (which leaves a sentinel file in place, so the
+pause survives container restarts). The container itself is kept alive by
+`tail -f /dev/null`, so the listener can be stopped and restarted independently
+of the runner.
+
+> Every `manage.sh` command is just a wrapper around plain `docker` calls, so
+> you can always fall back to those (e.g. `docker logs -f bonsai-<repo-name>`).
+>
+> To fully remove the container, use `./bonsai/scripts/manage.sh destroy --force`
+> and also delete the self-hosted runner on GitHub:
+> repo settings → Actions → runners → Delete.
 
 ## Configuration reference
 
