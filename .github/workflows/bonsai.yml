@@ -44,6 +44,7 @@ jobs:
         if: env.agent_login == '' || env.agent_login != github.event.sender.login
         env:
           BONSAI_EVENT_NAME: ${{ github.event_name }}
-          BONSAI_EVENT_JSON: ${{ toJSON(event) }}
+        # The runner stores the full event payload in the file at
+        # $GITHUB_EVENT_PATH; pipe it to the enqueue script in the container.
         run: |
-          printf '%s' "$BONSAI_EVENT_JSON" | python3 /opt/bonsai/enqueue.py
+          cat "$GITHUB_EVENT_PATH" | python3 /opt/bonsai/enqueue.py

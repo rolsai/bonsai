@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Enqueue a GitHub event into the Bonsai SQLite queue.
 
-The GitHub Actions workflow pipes the event JSON (via ``toJSON(event)``) on
-stdin; ``BONSAI_EVENT_NAME`` carries the triggering event name (issues,
-issue_comment, pull_request, ...). One row is appended to the ``events``
-table with status ``pending``.
+The GitHub Actions workflow pipes the event JSON on stdin (the runner
+writes the payload to the file at ``$GITHUB_EVENT_PATH`` and the workflow
+cats it); ``BONSAI_EVENT_NAME`` carries the triggering event name
+(issues, issue_comment, pull_request, ...). One row is appended to the
+``events`` table with status ``pending``.
 
 Example events (abridged, real payloads are much larger)::
 
