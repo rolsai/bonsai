@@ -479,13 +479,17 @@ echo "I can install the workflow into a local checkout of $TARGET_REPO now."
 read -rp "Install it now? [Y/n]: " DO_INSTALL
 if [[ "$DO_INSTALL" =~ ^[Nn]$ ]]; then
   echo "Skipped. You can do this later with:"
-  echo "    $REPO_DIR/bonsai/scripts/install.sh /path/to/local-checkout $AGENT_LOGIN"
+  echo "    $REPO_DIR/bonsai/scripts/install.sh /path/to/local-checkout $AGENT_LOGIN [allowed-senders]"
   echo ""
   echo "All set. Container '$CONTAINER_NAME' is running for $TARGET_REPO."
   exit 0
 fi
 read -rp "Path to the local checkout of $TARGET_REPO (absolute): " TARGET_DIR
-"$REPO_DIR/bonsai/scripts/install.sh" "$TARGET_DIR" "$AGENT_LOGIN"
+echo ""
+echo "Sender filter: only the logins you list may wake the agent."
+echo "(The agent's own login is never included - its events are always skipped.)"
+read -rp "Allowed senders (comma-separated GitHub logins) [Enter = no filter]: " ALLOWED_SENDERS
+"$REPO_DIR/bonsai/scripts/install.sh" "$TARGET_DIR" "$AGENT_LOGIN" "bonsai/install-v1" "$ALLOWED_SENDERS"
 
 echo ""
 echo "All set. Open the suggested PR, and Bonsai will start acting on GitHub events for $TARGET_REPO."

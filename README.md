@@ -198,6 +198,8 @@ All behaviour is controlled by environment variables on the container:
 \* Skippable: if you skip the PAT in `setup.sh`, the container still starts and you can register the self-hosted runner manually (the setup script prints a guide).
 
 > Note: the agent's **login** (used to skip its own events) is **not** a container env var. It is the `agent_login` variable inside the installed workflow file (`.github/workflows/bonsai.yml`), which the workflow reads on every run. `install.sh` fills it in for you.
+>
+> There is a second workflow variable, `allowed_senders`: a comma-separated list of GitHub logins that may trigger the agent at all. `install.sh` fills it with the repo owner, so in a public repo nobody else can wake the agent. Add trusted collaborators to the list in the workflow file if you want them to be able to.
 
 ## Roadmap
 

@@ -13,8 +13,13 @@ name: Bonsai
 
 # GitHub login of the agent (e.g. my-app[bot]). install.sh fills this in
 # when the workflow is installed into a repository; empty = no skipping.
+# allowed_senders is a comma-separated list of GitHub logins that may
+# trigger the agent at all. Empty = no allowlist (every sender is accepted,
+# only the agent's own events are skipped). install.sh fills in the repo
+# owner, so in a public repo only the owner can wake the agent.
 env:
   agent_login: ""
+  allowed_senders: ""
 
 on:
   issues:
@@ -40,8 +45,10 @@ jobs:
     runs-on: [self-hosted, bonsai]
 
     steps:
-      - name: Enqueue event (skip the agent's own actions)
-        if: env.agent_login == '' || env.agent_login != github.event.sender.login
+      - name: Enqueue event (only for allowed senders)
+        # No allowlist: fall back to skipping only the agent's own events.
+        # With an allowlist: only listed logins can trigger the agent.
+        if: (env.allowed_senders == '' && (env.agent_login == '' || env.agent_login != github.event.sender.login)) || contains(concat(',', env.allowed_senders, ','), concat(',', github.event.sender.login, ','))
         env:
           BONSAI_EVENT_NAME: ${{ github.event_name }}
         # The runner stores the full event payload in the file at
