@@ -28,6 +28,23 @@ section() {
   echo "============ $1 ============"
 }
 
+# base64url-encode stdin (JWT needs base64url without padding).
+b64url() {
+  openssl base64 -A | tr '+/' '-_' | tr -d '='
+}
+
+# Mint a short-lived GitHub App JWT signed with the app's PEM private key.
+# Uses openssl only, so no Python cryptography dependency on the host.
+app_jwt() {
+  local pem="$1" now header payload signing_input sig
+  now="$(date -u +%s)"
+  header="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)"
+  payload="$(printf '%s' "{\"iat\":$((now - 60)),\"exp\":$((now + 599))}" | b64url)"
+  signing_input="${header}.${payload}"
+  sig="$(printf '%s' "$signing_input" | openssl dgst -sha256 -sign "$pem" | b64url)"
+  printf '%s.%s' "$signing_input" "$sig"
+}
+
 # --- 0. Docker -------------------------------------------------------------
 section "Docker check"
 if ! command -v docker >/dev/null 2>&1; then
@@ -119,20 +136,72 @@ if [ "$AUTH_CHOICE" = "1" ]; then
         "Generate a new key pair")
     9. "Install App" (top of the Settings tab) -> "Only on this
        organization/user" -> choose the target repo(s)
-    10. Open the installation's settings page (app settings -> your installation,
-        or Settings -> Installed GitHub Apps) and copy the "Installation ID"
-        from its URL: https://github.com/settings/installations/<INSTALLATION_ID>
+    10. (Only if the automatic lookup below fails:) open the installation's
+        settings page and copy the "Installation ID" from its URL:
+        https://github.com/settings/installations/<INSTALLATION_ID>
 APPGUIDE
   read -rp "GitHub App ID (numeric): " APP_ID
-  read -rp "Installation ID for $TARGET_REPO: " INSTALLATION_ID
   read -rp "Path to the App PEM private key: " PEM_FILE
   if [ ! -f "$PEM_FILE" ]; then
     echo "ERROR: PEM file not found: $PEM_FILE" >&2
     exit 1
   fi
-  read -rp "Agent login (the bot identity, e.g. my-app[bot]): " AGENT_LOGIN
+
+  # From here on we can ask the GitHub API for the details ourselves:
+  # a short-lived JWT minted from the App ID + PEM authenticates the calls.
+  echo "Verifying the GitHub App (id: $APP_ID) and fetching its details..."
+  APP_JWT="$(app_jwt "$PEM_FILE")" || APP_JWT=""
+  APP_JSON="$(curl -fsS -H "Authorization: Bearer $APP_JWT" https://api.github.com/app 2>/dev/null)" || APP_JSON=""
+  APP_NAME=""
+  if [ -n "$APP_JSON" ]; then
+    APP_NAME="$(printf '%s' "$APP_JSON" | python3 -c '
+import json, sys
+try: print(json.load(sys.stdin).get("name", ""))
+except Exception: print("")')"
+    echo "GitHub App found: $APP_NAME (the agent acts as ${APP_NAME}[bot])"
+  else
+    echo "WARNING: could not verify the GitHub App - you will type the details manually."
+  fi
+
+  # Agent login: pre-filled from the API, Enter to accept.
+  AGENT_LOGIN="${APP_NAME}[bot]"
+  read -rp "Agent login (the bot identity) [$AGENT_LOGIN]: " NEW_LOGIN
+  [ -n "$NEW_LOGIN" ] && AGENT_LOGIN="$NEW_LOGIN"
+  if [ -z "$AGENT_LOGIN" ]; then
+    read -rp "Agent login (the bot identity, e.g. my-app[bot]): " AGENT_LOGIN
+  fi
   echo "This login is filled into the installed workflow's agent_login variable"
   echo "for $TARGET_REPO - the workflow skips the agent's own events."
+
+  # Installation ID: GET /app/installations, filtered by the target repo owner.
+  OWNER="${TARGET_REPO%%/*}"
+  INST_JSON="$(curl -fsS -H "Authorization: Bearer $APP_JWT" "https://api.github.com/app/installations?per_page=100" 2>/dev/null)" || INST_JSON=""
+  INSTALLATION_ID="$(printf '%s' "$INST_JSON" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+owner = sys.argv[1].lower()
+for i in d.get("installations", []):
+    if i.get("account", {}).get("login", "").lower() == owner:
+        print(i["id"])
+        break
+' "$OWNER" 2>/dev/null)"
+  if [ -n "$INSTALLATION_ID" ]; then
+    echo "Found Installation ID for $OWNER: $INSTALLATION_ID"
+  else
+    echo "Could not look up the Installation ID automatically."
+    echo "Find it on the installation settings page and copy it from the URL:"
+    echo "  https://github.com/settings/installations/<INSTALLATION_ID>"
+    read -rp "Installation ID for $TARGET_REPO (numeric): " INSTALLATION_ID
+  fi
+  case "$INSTALLATION_ID" in
+    ''|*[!0-9]*)
+      echo "ERROR: Installation ID must be numeric (got: '$INSTALLATION_ID')." >&2
+      exit 1
+      ;;
+  esac
   DOCKER_EXTRA_ENVS+=(
     -e BONSAI_AUTH_MODE=app
     -e "BONSAI_APP_ID=$APP_ID"
@@ -330,13 +399,13 @@ if [ "$RUNNER_READY" -ne 1 ]; then
   echo ""
   echo " 1. On GitHub, open $TARGET_REPO -> Settings -> Actions -> Runners"
   echo "    -> 'New self-hosted runner'."
-  echo " 2. IMPORTANT: in the 'Labels' field enter:  self-hosted,bonsai"
-  echo "    (the 'bonsai' label is required - the workflow only matches it)."
-  echo " 3. Choose your OS and architecture, then Generate."
-  echo " 4. Copy the token from the command GitHub prints:"
+  echo " 2. Choose your OS and architecture, then Generate."
+  echo " 3. Copy the token from the command GitHub prints:"
   echo "      ./config.sh --url https://github.com/$TARGET_REPO --token <TOKEN>"
+  echo " (No label field needed on that page: the 'self-hosted,bonsai' labels are"
+  echo "  set automatically when the runner is registered in the container.)"
   echo ""
-  read -rs "Paste the RUNNER token [Enter to skip for now]: " RUNNER_TOKEN
+  read -rp "Paste the RUNNER token [Enter to skip for now]: " RUNNER_TOKEN
   echo ""
   if [ -n "$RUNNER_TOKEN" ]; then
     echo "Registering the runner inside $CONTAINER_NAME ..."
