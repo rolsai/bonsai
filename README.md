@@ -199,7 +199,7 @@ All behaviour is controlled by environment variables on the container:
 
 > Note: the agent's **login** (used to skip its own events) is **not** a container env var. It is the `agent_login` variable inside the installed workflow file (`.github/workflows/bonsai.yml`), which the workflow reads on every run. `install.sh` fills it in for you.
 >
-> There is a second workflow variable, `allowed_senders`: a comma-separated list of GitHub logins that may trigger the agent at all. `install.sh` fills it with the repo owner, so in a public repo nobody else can wake the agent. Add trusted collaborators to the list in the workflow file if you want them to be able to.
+> There is a second workflow variable, `allowed_senders`: a comma-separated list of GitHub logins that may trigger the agent at all. The self-skip (`agent_login`) is applied on top of this, so the agent never reacts to its own events even if its login is in the list. `install.sh` overwrites both values for every target repo (it does not inherit the self-hosted values), defaulting `allowed_senders` to the repo owner so a public repo cannot be woken by strangers. Add trusted collaborators to the list if you want them to trigger the agent.
 
 ## Roadmap
 

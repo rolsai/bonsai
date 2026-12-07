@@ -486,9 +486,14 @@ if [[ "$DO_INSTALL" =~ ^[Nn]$ ]]; then
 fi
 read -rp "Path to the local checkout of $TARGET_REPO (absolute): " TARGET_DIR
 echo ""
+# Only the listed logins may wake the agent. Defaults to the repo owner so a
+# public repo is not triggerable by strangers; the agent's own login is never
+# part of the list (its events are always skipped by the workflow itself).
+REPO_OWNER="${TARGET_REPO%%/*}"
 echo "Sender filter: only the logins you list may wake the agent."
 echo "(The agent's own login is never included - its events are always skipped.)"
-read -rp "Allowed senders (comma-separated GitHub logins) [Enter = no filter]: " ALLOWED_SENDERS
+read -rp "Allowed senders (comma-separated GitHub logins) [$REPO_OWNER]: " ALLOWED_SENDERS
+ALLOWED_SENDERS="${ALLOWED_SENDERS:-$REPO_OWNER}"
 "$REPO_DIR/bonsai/scripts/install.sh" "$TARGET_DIR" "$AGENT_LOGIN" "bonsai/install-v1" "$ALLOWED_SENDERS"
 
 echo ""

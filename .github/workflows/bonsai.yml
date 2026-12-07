@@ -11,15 +11,16 @@ name: Bonsai
 # enqueued, so the agent never reacts to itself. Leave it empty to capture
 # every event. Human events (issues, comments, PRs, merges) always pass through.
 
-# GitHub login of the agent (e.g. my-app[bot]). install.sh fills this in
-# when the workflow is installed into a repository; empty = no skipping.
+# GitHub login of the agent (e.g. my-app[bot]). install.sh overwrites this
+# for each target repo; empty = no self-skipping.
 # allowed_senders is a comma-separated list of GitHub logins that may
 # trigger the agent at all. Empty = no allowlist (every sender is accepted,
-# only the agent's own events are skipped). install.sh fills in the repo
-# owner, so in a public repo only the owner can wake the agent.
+# except the agent's own events). install.sh overwrites both values for
+# each target repo, so the self-hosted values below never leak into other
+# repos.
 env:
-  agent_login: ""
-  allowed_senders: ""
+  agent_login: "rolsaibonsai[bot]"
+  allowed_senders: "znjRoLS"
 
 on:
   issues:
@@ -45,10 +46,12 @@ jobs:
     runs-on: [self-hosted, bonsai]
 
     steps:
-      - name: Enqueue event (only for allowed senders)
-        # No allowlist: fall back to skipping only the agent's own events.
-        # With an allowlist: only listed logins can trigger the agent.
-        if: (env.allowed_senders == '' && (env.agent_login == '' || env.agent_login != github.event.sender.login)) || contains(concat(',', env.allowed_senders, ','), concat(',', github.event.sender.login, ','))
+      - name: Enqueue event (only for allowed senders, never the agent itself)
+        # The self-skip is an AND, so it applies no matter what the allowlist
+        # says: the agent never reacts to its own events even if its login is
+        # listed in allowed_senders. With an allowlist, only listed logins
+        # (other than the agent) can trigger the agent.
+        if: env.agent_login != github.event.sender.login && (env.allowed_senders == '' || contains(concat(',', env.allowed_senders, ','), concat(',', github.event.sender.login, ',')))
         env:
           BONSAI_EVENT_NAME: ${{ github.event_name }}
         # The runner stores the full event payload in the file at

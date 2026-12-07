@@ -54,24 +54,16 @@ git -C "$TARGET_DIR" checkout -b "$BRANCH"
 mkdir -p "$TARGET_DIR/.github/workflows"
 cp "$SOURCE_DIR/.github/workflows/bonsai.yml" "$TARGET_DIR/.github/workflows/bonsai.yml"
 
-# Fill in the agent login in the installed workflow (empty in the template),
-# so the workflow can skip the agent's own events.
-if [ -n "$AGENT_LOGIN" ]; then
-  TMP_FILE="$(mktemp)"
-  sed "s/agent_login: \"\"/agent_login: \"$AGENT_LOGIN\"/" \
-    "$TARGET_DIR/.github/workflows/bonsai.yml" > "$TMP_FILE"
-  mv "$TMP_FILE" "$TARGET_DIR/.github/workflows/bonsai.yml"
-  echo "Filled agent_login='$AGENT_LOGIN' into .github/workflows/bonsai.yml"
-else
-  echo "No agent login given; agent_login stays empty and every event is captured."
-fi
-
-# Fill in the allowlist (allowed_senders). The agent's own login is
-# intentionally NOT part of the list - its events are skipped either way.
-# - When an explicit 4th argument is given, use it verbatim (empty = no
-#   sender filter at all, except the agent's own events).
-# - When no 4th argument is given, default to the repo owner, so in a
-#   public repo only the owner can wake the agent.
+# Fill in the agent login and the allowlist in the installed workflow.
+# Both are overwritten unconditionally (the sed matches the line regardless of
+# the value the template currently carries), so the self-hosted values that
+# live in the bonsai repo never leak into another repository.
+#
+# allowed_senders: the agent's own login is intentionally NOT part of this
+# list - its events are skipped by the workflow's self-skip anyway.
+#   - explicit 4th argument: used verbatim (empty = no sender filter, the
+#     agent's own events are still skipped)
+#   - no 4th argument: defaults to the repo owner, safe for public repos
 REMOTE_URL="$(git -C "$TARGET_DIR" remote get-url origin 2>/dev/null || echo "")"
 OWNER_REPO="$(echo "$REMOTE_URL" | sed -E 's#(https?://|git@)github\.com[:/]##; s#\.git$##')"
 OWNER="${OWNER_REPO%%/*}"
@@ -80,14 +72,25 @@ if [ "$#" -ge 4 ]; then
 else
   ALLOWED_SENDERS="$OWNER"
 fi
-if [ -n "$ALLOWED_SENDERS" ]; then
-  TMP_FILE="$(mktemp)"
-  sed "s/allowed_senders: \"\"/allowed_senders: \"$ALLOWED_SENDERS\"/" \
-    "$TARGET_DIR/.github/workflows/bonsai.yml" > "$TMP_FILE"
-  mv "$TMP_FILE" "$TARGET_DIR/.github/workflows/bonsai.yml"
+
+TMP_FILE="$(mktemp)"
+sed -E \
+  -e "s#^([[:space:]]*agent_login:).*\$#\1 \"$AGENT_LOGIN\"#" \
+  -e "s#^([[:space:]]*allowed_senders:).*\$#\1 \"$ALLOWED_SENDERS\"#" \
+  "$TARGET_DIR/.github/workflows/bonsai.yml" > "$TMP_FILE"
+mv "$TMP_FILE" "$TARGET_DIR/.github/workflows/bonsai.yml"
+
+# Verify each replacement actually happened (the workflow may have been
+# hand-edited, in which case the line could be missing or reformatted).
+if grep -qF "agent_login: \"$AGENT_LOGIN\"" "$TARGET_DIR/.github/workflows/bonsai.yml"; then
+  echo "Filled agent_login='$AGENT_LOGIN' into .github/workflows/bonsai.yml"
+else
+  echo "WARNING: could not verify agent_login='$AGENT_LOGIN' in the workflow." >&2
+fi
+if grep -qF "allowed_senders: \"$ALLOWED_SENDERS\"" "$TARGET_DIR/.github/workflows/bonsai.yml"; then
   echo "Filled allowed_senders='$ALLOWED_SENDERS' into .github/workflows/bonsai.yml"
 else
-  echo "No allowlist set; allowed_senders stays empty and every sender can trigger the agent."
+  echo "WARNING: could not verify allowed_senders='$ALLOWED_SENDERS' in the workflow." >&2
 fi
 
 git -C "$TARGET_DIR" add .github/workflows/bonsai.yml
