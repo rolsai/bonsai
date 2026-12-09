@@ -50,11 +50,12 @@ RUN ARCH=$(dpkg --print-architecture); \
     rm -f "actions-runner-linux-${ARCH}-${RUNNER_VERSION}.tar.gz"
 
 # Bonsai scripts
-COPY scripts/enqueue.py  /opt/bonsai/enqueue.py
-COPY scripts/listener.py /opt/bonsai/listener.py
-COPY scripts/gh_token.py /opt/bonsai/gh_token.py
-COPY entrypoint.sh       /opt/bonsai/entrypoint.sh
-RUN chmod +x /opt/bonsai/enqueue.py /opt/bonsai/listener.py /opt/bonsai/gh_token.py /opt/bonsai/entrypoint.sh \
+COPY scripts/enqueue.py      /opt/bonsai/enqueue.py
+COPY scripts/listener.py    /opt/bonsai/listener.py
+COPY scripts/orchestrator.py /opt/bonsai/orchestrator.py
+COPY scripts/gh_token.py    /opt/bonsai/gh_token.py
+COPY entrypoint.sh          /opt/bonsai/entrypoint.sh
+RUN chmod +x /opt/bonsai/enqueue.py /opt/bonsai/listener.py /opt/bonsai/orchestrator.py /opt/bonsai/gh_token.py /opt/bonsai/entrypoint.sh \
     && mkdir -p /opt/bonsai/db /opt/bonsai/work /opt/bonsai/logs
 
 # The runner's config.sh checks dependencies with relative paths (./bin/...),
