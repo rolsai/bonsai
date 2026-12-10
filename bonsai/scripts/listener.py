@@ -102,13 +102,17 @@ def ensure_checkout(repo_full_name: str, pr_number, token: str) -> str:
     """Clone or refresh the repository; return its local path."""
     owner, name = repo_full_name.split("/", 1)
     path = os.path.join(WORK_ROOT, owner, name)
+    # Always rewrite the remote with the fresh App token. This prevents a
+    # stale credential (e.g. a user PAT left in the URL of an earlier clone)
+    # from ever being picked up by the agent.
+    url = f"https://x-access-token:{token}@github.com/{owner}/{name}.git"
 
     if not os.path.isdir(os.path.join(path, ".git")):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        url = f"https://x-access-token:{token}@github.com/{owner}/{name}.git"
         git(["clone", "--quiet", url, path])
         log(f"cloned {repo_full_name} -> {path}")
     else:
+        git(["-C", path, "remote", "set-url", "origin", url])
         git(["-C", path, "fetch", "--all", "--prune"])
         # Reset to the remote default branch so the agent starts clean.
         default_ref = git(["-C", path, "symbolic-ref", "refs/remotes/origin/HEAD"], check=False).stdout.strip()
