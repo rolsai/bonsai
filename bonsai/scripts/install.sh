@@ -22,7 +22,7 @@ fi
 
 TARGET_DIR="$1"
 AGENT_LOGIN="${2:-}"
-BRANCH="${3:-bonsai/install-v1}"
+BRANCH="${3:-bonsai/install-v2}"
 
 # The bonsai repo root is two levels up from this script (bonsai/scripts/).
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -53,6 +53,19 @@ git -C "$TARGET_DIR" checkout -b "$BRANCH"
 
 mkdir -p "$TARGET_DIR/.github/workflows"
 cp "$SOURCE_DIR/.github/workflows/bonsai.yml" "$TARGET_DIR/.github/workflows/bonsai.yml"
+
+# v2: the agent definitions live in the target repo so each role can read
+# them from its own working tree:
+#   AGENTS.md         -> repo root (points at bonsai/agents/ + the role file)
+#   bonsai/agents/    -> shared guidance + one file per role
+if [ -f "$SOURCE_DIR/AGENTS.md" ] && [ -d "$SOURCE_DIR/bonsai/agents" ]; then
+  cp "$SOURCE_DIR/AGENTS.md" "$TARGET_DIR/AGENTS.md"
+  mkdir -p "$TARGET_DIR/bonsai/agents"
+  cp "$SOURCE_DIR"/bonsai/agents/*.md "$TARGET_DIR/bonsai/agents/"
+  echo "Copied AGENTS.md + bonsai/agents/ into the target repo"
+else
+  echo "WARNING: AGENTS.md or bonsai/agents/ not found in $SOURCE_DIR; v2 role files will be missing in $TARGET_DIR"
+fi
 
 # Fill in the agent login and the allowlist in the installed workflow.
 # Both are overwritten unconditionally (the sed matches the line regardless of
@@ -94,10 +107,15 @@ else
 fi
 
 git -C "$TARGET_DIR" add .github/workflows/bonsai.yml
-git -C "$TARGET_DIR" commit -m "chore: add Bonsai agentic harness (v1)
+if [ -f "$TARGET_DIR/AGENTS.md" ]; then
+  git -C "$TARGET_DIR" add AGENTS.md bonsai/agents
+fi
+
+git -C "$TARGET_DIR" commit -m "chore: add Bonsai agentic harness (v2)
 
 - .github/workflows/bonsai.yml: captures GitHub events on a self-hosted runner
-- agent_login variable: agent identity for self-event skipping (filled in at install time)"
+- agent_login variable: agent identity for self-event skipping (filled in at install time)
+- AGENTS.md + bonsai/agents/: v2 multi-role agent definitions (implementer, tester, reviewer)"
 
 git -C "$TARGET_DIR" push -u origin "$BRANCH"
 

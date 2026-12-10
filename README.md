@@ -70,14 +70,16 @@ GitHub event                    local machine
    row per event, with a status (`pending → processing → done / failed`) so
    events are never silently lost and can be inspected at any time. No server,
    no daemon, no external dependency.
-3. **Act** — a tiny Python listener polls the queue. For each event it clones
-   (or refreshes) the repository, feeds a compact prompt to OpenCode, and lets
-   the agent decide and act on GitHub. Every agent run is logged locally.
+3. **Act** — a tiny Python listener polls the queue and routes each event to
+   the v2 orchestrator, which wakes the appropriate agent role
+   (implementer / tester / reviewer) in a repo checkout via OpenCode. The
+   roles then act on GitHub through the `gh` CLI, communicating with each
+   other and the human through comments. Every agent run is logged locally.
 
 ## What gets installed in your repository
 
 Bonsai is designed to be installed into **any** repository by **copying**
-a single workflow file (`bonsai/scripts/install.sh` does this for you, then
+its files (`bonsai/scripts/install.sh` does this for you, then
 commits and pushes a branch and tells you which PR to open):
 
 - `.github/workflows/bonsai.yml` — the event-capture workflow. Its
@@ -85,6 +87,9 @@ commits and pushes a branch and tells you which PR to open):
   `my-app[bot]`); `install.sh` fills it in for you. The workflow
   **skips events caused by the agent itself**, so it never reacts to its
   own comments while still reacting to yours.
+- `AGENTS.md` + `bonsai/agents/` — the v2 agent guidance: a minimal root
+  entry point that points at the shared rules (`common.md`) and the three
+  role definitions (implementer, tester, reviewer).
 
 Everything else — the runner, the queue, the listener, the agent runtime —
 lives inside one Docker container on your machine and is set up by a single
@@ -100,18 +105,25 @@ script.
 ```
 bonsai/
 ├── README.md                  ← you are here
+├── AGENTS.md                 ← v2: minimal agent entry point (points at bonsai/agents/)
 ├── .github/
 │   └── workflows/
 │       └── bonsai.yml        ← workflow that captures GitHub events (agent_login inside)
-├── bonsai/
-│   ├── Dockerfile            ← ubuntu image: runner + opencode + gh + python
-│   ├── entrypoint.sh         ← configures runner, generates opencode config, starts listener
-│   └── scripts/
-│       ├── enqueue.py        ← writes an event into the SQLite queue
-│       ├── listener.py       ← polls the queue, drives opencode
-│       ├── gh_token.py       ← mints GitHub App installation tokens
-│       ├── setup.sh          ← interactive local setup (build, run, install)
-│       └── install.sh        ← copies the workflow into a target repo
+└── bonsai/
+    ├── Dockerfile            ← ubuntu image: runner + opencode + gh + python
+    ├── entrypoint.sh         ← configures runner, generates opencode config, starts listener
+    ├── agents/               ← v2: agent guidance (common + one file per role)
+    │   ├── common.md         ← shared message protocol, loop limits, work rules
+    │   ├── implementer.md    ← role: implement the issue, manual e2e checks
+    │   ├── tester.md         ← role: minimal reproducible tests, CI-runnable
+    │   └── reviewer.md       ← role: line-referenced review, PR, human report
+    └── scripts/
+        ├── enqueue.py        ← writes an event into the SQLite queue
+        ├── listener.py       ← polls the queue, routes events to the orchestrator
+        ├── orchestrator.py   ← v2: multi-role agent flow (message DB + wake-up loop)
+        ├── gh_token.py       ← mints GitHub App installation tokens
+        ├── setup.sh          ← interactive local setup (build, run, install)
+        └── install.sh        ← copies workflow + v2 agent files into a target repo
 ```
 
 ## Prerequisites
@@ -203,6 +215,40 @@ All behaviour is controlled by environment variables on the container:
 
 ## Roadmap
 
-**v1** (this release) is a single, event-driven agent working out of a local
-SQLite queue, with one container per repository. Everything is configured by
-`setup.sh`, and the agent is driven by a compact prompt plus the `gh` CLI.
+**v1** was a single, event-driven agent working out of a local
+SQLite queue, with one container per repository.
+
+**v2** (this release) replaces the free-form agent with a
+**multi-role agent flow** managed by a Python orchestrator:
+
+- `issues` and `issue_comment` events drive the **dev workflow**:
+  `human → implementer → tester → reviewer`.
+- Pull-request events drive the **review workflow**: `human → reviewer`
+  (the reviewer comments its verdict back to the human on the PR).
+
+The flow lives in the same SQLite database (tables `agent_issues`,
+`agent_messages`, `agent_sessions`):
+
+1. Creating an issue enqueues a `human → implementer` message; a human
+   comment on the subject resumes the flow.
+2. The orchestrator loops, waking the actor with the outstanding message of
+   highest priority (`human > implementer > tester > reviewer`). One wake-up
+   consumes **all** of that actor's outstanding messages.
+3. Waking a role = one `opencode run` of that role in a repo checkout,
+   resuming the role's session (keyed by subject + role). The prompt only
+   carries the role and the event facts — all working and communication rules
+   come from the repo's markdown files (`AGENTS.md` → `bonsai/agents/`).
+4. Roles communicate by commenting on the subject: a comment tagged
+   `[bonsai to:<role>]` becomes a message for that role; an untagged
+   comment is a message **for the human** — the orchestrator posts it and
+   pauses until the human replies.
+5. Role-to-role discussion is bounded to **three exchanges** per cycle;
+   beyond that the orchestrator posts an intervention request to the human.
+6. The implementer verifies its change manually end-to-end; the tester adds
+   concise, reproducible, CI-runnable tests written strictly from the
+   interface; the reviewer reviews both with exact line references, opens
+   the PR on approval, and reports back to the human.
+
+The listener marks every processed event done/failed exactly as in v1; only
+what happens after pickup changed: instead of one free-form agent prompt,
+each routed event runs through `orchestrator.handle_event`.
