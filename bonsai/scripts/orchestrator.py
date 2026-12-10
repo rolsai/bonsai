@@ -257,13 +257,17 @@ def ensure_checkout(token: str, repo_full_name: str, work_branch: str,
     """
     owner, name = repo_full_name.split("/", 1)
     path = os.path.join(WORK_ROOT, owner, name)
+    # Always rewrite the remote with the fresh token. This prevents a
+    # stale credential (e.g. a user PAT left in the URL of an earlier
+    # clone) from ever being picked up by the agents.
+    url = f"https://x-access-token:{token}@github.com/{owner}/{name}.git"
 
     if not os.path.isdir(os.path.join(path, ".git")):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        url = f"https://x-access-token:{token}@github.com/{owner}/{name}.git"
         git(["clone", "--quiet", url, path])
         log(f"cloned {repo_full_name} -> {path}")
     else:
+        git(["-C", path, "remote", "set-url", "origin", url])
         git(["-C", path, "fetch", "--all", "--prune"])
 
     if pr_number is not None:
