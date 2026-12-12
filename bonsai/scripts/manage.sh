@@ -4,7 +4,8 @@
 #
 # A small toolbox for operating the bonsai-* Docker container from the host:
 #
-#   ./manage.sh status                      container, runner, listener, queue
+#   ./manage.sh status                      container, runner, listener,
+#                                          agent, queue
 #   ./manage.sh logs [N] [-f]              show last N lines of the container
 #                                          logs (default 100); -f follows
 #   ./manage.sh start | stop | restart      lifecycle (queue is kept on disk)
@@ -101,8 +102,18 @@ require_up() {
   fi
 }
 
-# Run a command inside the container.
-de() { docker exec "$CONTAINER" "$@"; }
+# Run a command inside the container. Any leading `-e KEY=VAL` pairs are
+# forwarded to `docker exec`, which requires them *before* the container
+# name (everything after the name is the command to run).
+de() {
+  local envs=""
+  while [ "${1:-}" = "-e" ]; do
+    envs="$envs -e $2"
+    shift 2
+  done
+  # shellcheck disable=SC2086
+  docker exec $envs "$CONTAINER" "$@"
+}
 
 # --- commands ----------------------------------------------------------------
 CMD="$1"; shift
@@ -122,14 +133,19 @@ case "$CMD" in
       else
         echo "Runner:    not registered yet (see setup.sh manual guide)"
       fi
-      if de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
-        LSTATE="running"
-      elif de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
+      if de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
         LSTATE="paused (stopped via 'manage.sh listener stop')"
+      elif de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
+        LSTATE="running"
       else
         LSTATE="stopped"
       fi
       echo "Listener:  $LSTATE"
+      if de pgrep -f "[o]pencode" >/dev/null 2>&1; then
+        echo "Agent:     running (kill it with 'manage.sh agent stop')"
+      else
+        echo "Agent:     idle"
+      fi
       QUEUE="$(de python3 -c '
 import sqlite3
 c = sqlite3.connect("/opt/bonsai/db/bonsai.db")
@@ -223,6 +239,8 @@ for r in rows:
 
   db)
     require_up
+    # Skip the subcommand so $1/$2 are the id and status.
+    [ -n "$sub" ] && shift
     case "$sub" in
       set)
         ID="${1:-}"; STATUS="${2:-}"
@@ -260,6 +278,8 @@ print(f"Cleared {n} row(s) from the queue.")
 
   run)
     require_up
+    # Skip the subcommand so $1 is the event id.
+    [ -n "$sub" ] && shift
     case "$sub" in
       show)
         ID="${1:-}"
@@ -309,10 +329,10 @@ print("\n".join(files))
     require_up
     case "$sub" in
       status)
-        if de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
-          echo "Listener: running"
-        elif de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
+        if de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
           echo "Listener: paused (use 'manage.sh listener start' to resume)"
+        elif de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
+          echo "Listener: running"
         else
           echo "Listener: stopped"
         fi
@@ -350,7 +370,9 @@ print("\n".join(files))
     require_up
     case "$sub" in
       stop)
-        KILLED="$(de pgrep -f "[o]pencode" 2>/dev/null | wc -l | tr -d ' ')"
+        # `|| true`: pgrep exits 1 when nothing matches, and under
+        # set -euo pipefail that would otherwise kill the script.
+        KILLED="$(de pgrep -f "[o]pencode" 2>/dev/null | wc -l | tr -d ' ' || true)"
         if [ "$KILLED" -gt 0 ]; then
           de sh -c 'pkill -f "[o]pencode" || true'
           echo "Killed $KILLED running agent process(es)."
