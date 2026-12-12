@@ -76,15 +76,61 @@ fi
 
 # ---------------------------------------------------------------------------
 # 3. Start services.
-#    - runner in the background
-#    - listener in the foreground (keeps the container alive)
+#    - runner in the background (skipped while the runner.paused sentinel
+#      left by manage.sh is in place, so a pause survives restarts)
+#    - listener under a small watchdog: if it crashes it is restarted
+#      after 5 seconds, unless it was deliberately stopped via
+#      manage.sh (which leaves the sentinel file below in place)
+#    - the container is kept alive by `tail`, so the listener can be
+#      stopped/started independently of the runner
 # ---------------------------------------------------------------------------
+LISTENER_PAUSED_FILE=/opt/bonsai/listener.paused
+
+RUNNER_PAUSED_FILE=/opt/gh-runner/runner.paused
+
+# Unique marker for *this container's* listener, minted on every start.
+# The watchdog passes it to the listener as --watchdog-token, so
+# manage.sh can recognise the real listener and never mistake a process
+# that merely runs the same 'python3 /opt/bonsai/listener.py' command
+# (the agent testing it, a manual command, a test script, ...) for it.
+LISTENER_TOKEN_FILE=/opt/bonsai/listener.token
+LISTENER_TOKEN="$(head -c 8 /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
+printf '%s' "$LISTENER_TOKEN" > "$LISTENER_TOKEN_FILE"
+
 if [ -f /opt/gh-runner/.runner ]; then
-  echo "[entrypoint] starting runner ..."
-  /opt/gh-runner/run.sh &
+  if [ -f "$RUNNER_PAUSED_FILE" ]; then
+    # Deliberately stopped by manage.sh: stay out of the way.
+    echo "[entrypoint] runner is paused (sentinel found); start it with: manage.sh runner start"
+  else
+    echo "[entrypoint] starting runner ..."
+    /opt/gh-runner/run.sh &
+  fi
 else
   echo "[entrypoint] runner not registered yet; will start once you register it manually"
 fi
 
-echo "[entrypoint] starting listener ..."
-exec python3 /opt/bonsai/listener.py
+echo "[entrypoint] starting listener (watchdog enabled) ..."
+(
+  while true; do
+    if [ -f "$LISTENER_PAUSED_FILE" ]; then
+      # Deliberately stopped by manage.sh: stay out of the way.
+      sleep 5
+      continue
+    fi
+    # `|| true`: the listener is *expected* to exit non-zero when
+    # manage.sh pkills it (or when it crashes), and under `set -e` a
+    # failing command would otherwise kill this watchdog subshell, so the
+    # sentinel check below (and the auto-restart) would never be reached.
+    # The --watchdog-token argument is ignored by the listener; it only
+    # lets manage.sh identify this exact process (see LISTENER_TOKEN above).
+    python3 /opt/bonsai/listener.py --watchdog-token "$LISTENER_TOKEN" || true
+    if [ -f "$LISTENER_PAUSED_FILE" ]; then
+      continue
+    fi
+    echo "[entrypoint] listener exited unexpectedly; restarting in 5s ..."
+    sleep 5
+  done
+) &
+
+# Keep the container alive independently of the listener.
+tail -f /dev/null
