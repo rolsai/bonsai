@@ -141,10 +141,12 @@ case "$CMD" in
       else
         echo "Runner:    not registered yet (see setup.sh manual guide)"
       fi
-      if de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
-        LSTATE="paused (stopped via 'manage.sh listener stop')"
-      elif de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
+      # Report the actual process state first: a live listener is "running"
+      # even if a stale sentinel exists, so an out-of-sync image is visible.
+      if de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
         LSTATE="running"
+      elif de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
+        LSTATE="paused (stopped via 'manage.sh listener stop')"
       else
         LSTATE="stopped"
       fi
@@ -337,10 +339,12 @@ print("\n".join(files))
     require_up
     case "$sub" in
       status)
-        if de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
-          echo "Listener: paused (use 'manage.sh listener start' to resume)"
-        elif de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
+        # Report the actual process state first: a live listener is
+        # "running" even if a stale sentinel exists.
+        if de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
           echo "Listener: running"
+        elif de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
+          echo "Listener: paused (use 'manage.sh listener start' to resume)"
         else
           echo "Listener: stopped"
         fi

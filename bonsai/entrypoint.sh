@@ -108,7 +108,11 @@ echo "[entrypoint] starting listener (watchdog enabled) ..."
       sleep 5
       continue
     fi
-    python3 /opt/bonsai/listener.py
+    # `|| true`: the listener is *expected* to exit non-zero when
+    # manage.sh pkills it (or when it crashes), and under `set -e` a
+    # failing command would otherwise kill this watchdog subshell, so the
+    # sentinel check below (and the auto-restart) would never be reached.
+    python3 /opt/bonsai/listener.py || true
     if [ -f "$LISTENER_PAUSED_FILE" ]; then
       continue
     fi
