@@ -191,6 +191,13 @@ short, memorable verbs. Running it with no arguments prints the full reference:
 # Kill the currently running agent
 ./bonsai/scripts/manage.sh agent stop        # requeue with: db set <id> pending
 
+# Runner control
+./bonsai/scripts/manage.sh runner status
+./bonsai/scripts/manage.sh runner stop       # pause; events are no longer captured
+./bonsai/scripts/manage.sh runner start      # resume
+./bonsai/scripts/manage.sh runner restart
+./bonsai/scripts/manage.sh runner logs -f    # the runner writes to the container logs
+
 # Container logs
 ./bonsai/scripts/manage.sh logs 200 -f
 ```
@@ -201,9 +208,10 @@ When several bonsai containers run on one machine, target a specific one with
 Under the hood, the listener runs under a small watchdog inside the container:
 if it crashes, it is restarted after 5 seconds unless it was deliberately
 paused with `listener stop` (which leaves a sentinel file in place, so the
-pause survives container restarts). The container itself is kept alive by
-`tail -f /dev/null`, so the listener can be stopped and restarted independently
-of the runner.
+pause survives container restarts). The same sentinel mechanism is used for
+the runner (`runner stop`), so a runner pause also survives container
+restarts. The container itself is kept alive by `tail -f /dev/null`, so the
+listener can be stopped and restarted independently of the runner.
 
 > Every `manage.sh` command is just a wrapper around plain `docker` calls, so
 > you can always fall back to those (e.g. `docker logs -f bonsai-<repo-name>`).

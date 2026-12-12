@@ -76,7 +76,8 @@ fi
 
 # ---------------------------------------------------------------------------
 # 3. Start services.
-#    - runner in the background
+#    - runner in the background (skipped while the runner.paused sentinel
+#      left by manage.sh is in place, so a pause survives restarts)
 #    - listener under a small watchdog: if it crashes it is restarted
 #      after 5 seconds, unless it was deliberately stopped via
 #      manage.sh (which leaves the sentinel file below in place)
@@ -85,9 +86,16 @@ fi
 # ---------------------------------------------------------------------------
 LISTENER_PAUSED_FILE=/opt/bonsai/listener.paused
 
+RUNNER_PAUSED_FILE=/opt/gh-runner/runner.paused
+
 if [ -f /opt/gh-runner/.runner ]; then
-  echo "[entrypoint] starting runner ..."
-  /opt/gh-runner/run.sh &
+  if [ -f "$RUNNER_PAUSED_FILE" ]; then
+    # Deliberately stopped by manage.sh: stay out of the way.
+    echo "[entrypoint] runner is paused (sentinel found); start it with: manage.sh runner start"
+  else
+    echo "[entrypoint] starting runner ..."
+    /opt/gh-runner/run.sh &
+  fi
 else
   echo "[entrypoint] runner not registered yet; will start once you register it manually"
 fi

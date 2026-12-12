@@ -23,6 +23,12 @@
 #   ./manage.sh listener start             resume the listener
 #   ./manage.sh listener restart           stop + start the listener
 #   ./manage.sh agent stop                 kill the currently running agent
+#   ./manage.sh runner status              is the runner running/paused?
+#   ./manage.sh runner stop                pause the runner (listener stays up)
+#   ./manage.sh runner start               resume the runner
+#   ./manage.sh runner restart             stop + start the runner
+#   ./manage.sh runner logs [N] [-f]       show/follow the container logs
+#                                          (the runner writes to these)
 #
 # Options:
 #   -c, --container NAME   target container name (default: the single
@@ -124,11 +130,13 @@ case "$CMD" in
     STATE="$(docker inspect -f '{{.State.Status}}' "$CONTAINER")"
     echo "Container: $CONTAINER ($STATE)"
     if container_up; then
-      if de test -f /opt/gh-runner/.runner >/dev/null 2>&1; then
+      if de test -f /opt/gh-runner/runner.paused >/dev/null 2>&1; then
+        echo "Runner:    paused (stopped via 'manage.sh runner stop')"
+      elif de test -f /opt/gh-runner/.runner >/dev/null 2>&1; then
         if de pgrep -f "[g]h-runner" >/dev/null 2>&1; then
           echo "Runner:    configured, running"
         else
-          echo "Runner:    configured, NOT running"
+          echo "Runner:    configured, stopped"
         fi
       else
         echo "Runner:    not registered yet (see setup.sh manual guide)"
@@ -361,6 +369,75 @@ print("\n".join(files))
         ;;
       *)
         echo "usage: manage.sh listener status|stop|start|restart" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
+  runner)
+    require_up
+    # Skip the subcommand so $1 is the argument of the subcommand.
+    [ -n "$sub" ] && shift
+    case "$sub" in
+      status)
+        if de test -f /opt/gh-runner/runner.paused >/dev/null 2>&1; then
+          echo "Runner: paused (use 'manage.sh runner start' to resume)"
+        elif de test -f /opt/gh-runner/.runner >/dev/null 2>&1; then
+          if de pgrep -f "[g]h-runner" >/dev/null 2>&1; then
+            echo "Runner: configured, running"
+          else
+            echo "Runner: configured, stopped"
+          fi
+        else
+          echo "Runner: not registered yet (run setup.sh to register it)"
+        fi
+        ;;
+      stop)
+        if de pgrep -f "[g]h-runner" >/dev/null 2>&1; then
+          de sh -c 'touch /opt/gh-runner/runner.paused; pkill -f "[g]h-runner" || true'
+          echo "Runner stopped (paused). The listener and agent keep running."
+          echo "New GitHub events will not be captured until you start it again."
+        else
+          echo "Runner is not running."
+        fi
+        ;;
+      start)
+        if de test -f /opt/gh-runner/.runner >/dev/null 2>&1; then
+          if de pgrep -f "[g]h-runner" >/dev/null 2>&1; then
+            echo "Runner is already running."
+          else
+            de sh -c 'rm -f /opt/gh-runner/runner.paused; /opt/gh-runner/run.sh >/dev/null 2>&1 &'
+            echo "Runner started."
+          fi
+        else
+          echo "ERROR: runner not registered yet. Run setup.sh to register it." >&2
+          exit 1
+        fi
+        ;;
+      restart)
+        if de test -f /opt/gh-runner/.runner >/dev/null 2>&1; then
+          de sh -c 'touch /opt/gh-runner/runner.paused; pkill -f "[g]h-runner" || true'
+          de sh -c 'rm -f /opt/gh-runner/runner.paused; /opt/gh-runner/run.sh >/dev/null 2>&1 &'
+          echo "Runner restarted."
+        else
+          echo "ERROR: runner not registered yet. Run setup.sh to register it." >&2
+          exit 1
+        fi
+        ;;
+      logs)
+        N="${1:-100}"
+        case "$N" in ''|*[!0-9]*) echo "ERROR: line count must be numeric" >&2; exit 1 ;; esac
+        shift
+        FOLLOW=0
+        for a in "$@"; do case "$a" in -f|--follow) FOLLOW=1 ;; esac; done
+        if [ "$FOLLOW" -eq 1 ]; then
+          docker logs --tail "$N" -f "$CONTAINER"
+        else
+          docker logs --tail "$N" "$CONTAINER"
+        fi
+        ;;
+      *)
+        echo "usage: manage.sh runner status|stop|start|restart|logs [N] [-f]" >&2
         exit 1
         ;;
     esac
