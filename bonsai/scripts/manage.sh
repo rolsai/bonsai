@@ -121,6 +121,12 @@ de() {
   docker exec $envs "$CONTAINER" "$@"
 }
 
+# Exact command-line match for the listener process, anchored so that
+# unrelated processes that merely *mention* "listener.py" (the agent's
+# `opencode run <prompt>`, a manual command run inside the container, ...)
+# are never mistaken for the listener itself.
+LISTENER_PATTERN='^python3 /opt/bonsai/listener\.py( |$)'
+
 # --- commands ----------------------------------------------------------------
 CMD="$1"; shift
 sub="${1:-}"
@@ -143,7 +149,7 @@ case "$CMD" in
       fi
       # Report the actual process state first: a live listener is "running"
       # even if a stale sentinel exists, so an out-of-sync image is visible.
-      if de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
+      if de pgrep -f "$LISTENER_PATTERN" >/dev/null 2>&1; then
         LSTATE="running"
       elif de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
         LSTATE="paused (stopped via 'manage.sh listener stop')"
@@ -341,7 +347,7 @@ print("\n".join(files))
       status)
         # Report the actual process state first: a live listener is
         # "running" even if a stale sentinel exists.
-        if de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
+        if de pgrep -f "$LISTENER_PATTERN" >/dev/null 2>&1; then
           echo "Listener: running"
         elif de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
           echo "Listener: paused (use 'manage.sh listener start' to resume)"
@@ -350,8 +356,8 @@ print("\n".join(files))
         fi
         ;;
       stop)
-        if de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
-          de sh -c 'touch /opt/bonsai/listener.paused; pkill -f "[l]istener.py" || true'
+        if de pgrep -f "$LISTENER_PATTERN" >/dev/null 2>&1; then
+          de sh -c 'touch /opt/bonsai/listener.paused; pkill -f "^python3 /opt/bonsai/listener\.py( |$)" || true'
           echo "Listener stopped (paused). The runner and container keep running."
           echo "Events will accumulate in the queue as pending until you resume."
         else
@@ -359,7 +365,7 @@ print("\n".join(files))
         fi
         ;;
       start)
-        if de pgrep -f "[l]istener.py" >/dev/null 2>&1; then
+        if de pgrep -f "$LISTENER_PATTERN" >/dev/null 2>&1; then
           echo "Listener is already running."
         else
           de sh -c 'rm -f /opt/bonsai/listener.paused'
@@ -367,7 +373,7 @@ print("\n".join(files))
         fi
         ;;
       restart)
-        de sh -c 'touch /opt/bonsai/listener.paused; pkill -f "[l]istener.py" || true'
+        de sh -c 'touch /opt/bonsai/listener.paused; pkill -f "^python3 /opt/bonsai/listener\.py( |$)" || true'
         de sh -c 'rm -f /opt/bonsai/listener.paused'
         echo "Listener restarted (watchdog will (re)start it within a few seconds)."
         ;;
