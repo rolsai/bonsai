@@ -213,6 +213,12 @@ the runner (`runner stop`), so a runner pause also survives container
 restarts. The container itself is kept alive by `tail -f /dev/null`, so the
 listener can be stopped and restarted independently of the runner.
 
+The watchdog starts the listener with a per-startup token on its command
+line (`--watchdog-token <token>`); `manage.sh` matches that token, so the
+listener is identified precisely and a process that merely runs the same
+`python3 listener.py` command (the agent testing it, a manual command, ...)
+is never mistaken for the real one.
+
 > Every `manage.sh` command is just a wrapper around plain `docker` calls, so
 > you can always fall back to those (e.g. `docker logs -f bonsai-<repo-name>`).
 >

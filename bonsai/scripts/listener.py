@@ -10,6 +10,13 @@ Polls the SQLite event queue. For each pending event it:
    decide what to do and act on GitHub via the ``gh`` CLI,
 4. marks the event done/failed and writes the transcript to
    ``/opt/bonsai/logs/event-<id>.log``.
+
+The entrypoint launches the listener as
+``python3 listener.py --watchdog-token <token>``; the token is a
+per-container-start marker that ``manage.sh`` matches against so it can
+tell the real listener apart from any other process that happens to run
+this same script (the agent testing it, a manual command, ...). The
+argument itself is ignored.
 """
 
 import json

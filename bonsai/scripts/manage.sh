@@ -110,22 +110,32 @@ require_up() {
 
 # Run a command inside the container. Any leading `-e KEY=VAL` pairs are
 # forwarded to `docker exec`, which requires them *before* the container
-# name (everything after the name is the command to run).
+# name (everything after the name is the command to run). Values are
+# carried in a quoted array so they may contain spaces (e.g. the
+# listener match pattern); the ${envs[@]+...} guard keeps this safe
+# under `set -u` on bash 3.2 (macOS default).
 de() {
-  local envs=""
+  local -a envs=()
   while [ "${1:-}" = "-e" ]; do
-    envs="$envs -e $2"
+    envs+=(-e "$2")
     shift 2
   done
-  # shellcheck disable=SC2086
-  docker exec $envs "$CONTAINER" "$@"
+  docker exec ${envs[@]+"${envs[@]}"} "$CONTAINER" "$@"
 }
 
-# Exact command-line match for the listener process, anchored so that
-# unrelated processes that merely *mention* "listener.py" (the agent's
-# `opencode run <prompt>`, a manual command run inside the container, ...)
-# are never mistaken for the listener itself.
-LISTENER_PATTERN='^python3 /opt/bonsai/listener\.py( |$)'
+# Identify the listener by the per-startup token the entrypoint watchdog
+# passes it as --watchdog-token (stored in /opt/bonsai/listener.token).
+# Only the watchdog-launched listener carries that exact command line, so
+# a process that merely *runs* 'python3 /opt/bonsai/listener.py' - the
+# agent testing it, a manual command, a test script - is never mistaken
+# for the real listener. On images older than the token, fall back to
+# the anchored command-line match.
+LISTENER_TOKEN="$(de sh -c 'cat /opt/bonsai/listener.token 2>/dev/null' || true)"
+if [ -n "$LISTENER_TOKEN" ]; then
+  LISTENER_PATTERN="^python3 /opt/bonsai/listener\.py --watchdog-token ${LISTENER_TOKEN}\$"
+else
+  LISTENER_PATTERN='^python3 /opt/bonsai/listener\.py( |$)'
+fi
 
 # --- commands ----------------------------------------------------------------
 CMD="$1"; shift
@@ -357,23 +367,30 @@ print("\n".join(files))
         ;;
       stop)
         if de pgrep -f "$LISTENER_PATTERN" >/dev/null 2>&1; then
-          de sh -c 'touch /opt/bonsai/listener.paused; pkill -f "^python3 /opt/bonsai/listener\.py( |$)" || true'
+          de -e "PAT=$LISTENER_PATTERN" sh -c 'touch /opt/bonsai/listener.paused; pkill -f "$PAT" || true'
           echo "Listener stopped (paused). The runner and container keep running."
           echo "Events will accumulate in the queue as pending until you resume."
         else
-          echo "Listener is not running."
+          # Set the sentinel even though nothing is running: this can hit
+          # during the watchdog's 5 s restart window, and the sentinel keeps
+          # the listener from coming back on its own.
+          de sh -c 'touch /opt/bonsai/listener.paused'
+          echo "Listener is not running; paused sentinel set, so it will not auto-restart."
         fi
         ;;
       start)
+        # Always clear the sentinel: if the listener is live, the sentinel
+        # is stale and should not remain; if it is stopped, clearing it is
+        # what lets the watchdog bring it back.
+        de sh -c 'rm -f /opt/bonsai/listener.paused'
         if de pgrep -f "$LISTENER_PATTERN" >/dev/null 2>&1; then
           echo "Listener is already running."
         else
-          de sh -c 'rm -f /opt/bonsai/listener.paused'
           echo "Listener resumed - the entrypoint watchdog will restart it within a few seconds."
         fi
         ;;
       restart)
-        de sh -c 'touch /opt/bonsai/listener.paused; pkill -f "^python3 /opt/bonsai/listener\.py( |$)" || true'
+        de -e "PAT=$LISTENER_PATTERN" sh -c 'touch /opt/bonsai/listener.paused; pkill -f "$PAT" || true'
         de sh -c 'rm -f /opt/bonsai/listener.paused'
         echo "Listener restarted (watchdog will (re)start it within a few seconds)."
         ;;

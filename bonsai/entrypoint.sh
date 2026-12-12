@@ -88,6 +88,15 @@ LISTENER_PAUSED_FILE=/opt/bonsai/listener.paused
 
 RUNNER_PAUSED_FILE=/opt/gh-runner/runner.paused
 
+# Unique marker for *this container's* listener, minted on every start.
+# The watchdog passes it to the listener as --watchdog-token, so
+# manage.sh can recognise the real listener and never mistake a process
+# that merely runs the same 'python3 /opt/bonsai/listener.py' command
+# (the agent testing it, a manual command, a test script, ...) for it.
+LISTENER_TOKEN_FILE=/opt/bonsai/listener.token
+LISTENER_TOKEN="$(head -c 8 /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
+printf '%s' "$LISTENER_TOKEN" > "$LISTENER_TOKEN_FILE"
+
 if [ -f /opt/gh-runner/.runner ]; then
   if [ -f "$RUNNER_PAUSED_FILE" ]; then
     # Deliberately stopped by manage.sh: stay out of the way.
@@ -112,7 +121,9 @@ echo "[entrypoint] starting listener (watchdog enabled) ..."
     # manage.sh pkills it (or when it crashes), and under `set -e` a
     # failing command would otherwise kill this watchdog subshell, so the
     # sentinel check below (and the auto-restart) would never be reached.
-    python3 /opt/bonsai/listener.py || true
+    # The --watchdog-token argument is ignored by the listener; it only
+    # lets manage.sh identify this exact process (see LISTENER_TOKEN above).
+    python3 /opt/bonsai/listener.py --watchdog-token "$LISTENER_TOKEN" || true
     if [ -f "$LISTENER_PAUSED_FILE" ]; then
       continue
     fi
