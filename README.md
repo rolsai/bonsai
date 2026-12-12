@@ -112,6 +112,10 @@ bonsai/
 │       ├── gh_token.py       ← mints GitHub App installation tokens
 │       ├── setup.sh          ← interactive local setup (build, run, install)
 │       └── install.sh        ← copies the workflow into a target repo
+└── monitor/                  ← optional: dashboard for multiple runners
+    ├── monitor.py            ← localhost web server watching all runners
+    ├── start.sh / stop.sh    ← start/stop the monitor in the background
+    └── README.md
 ```
 
 ## Prerequisites
@@ -159,6 +163,10 @@ docker logs -f bonsai-<repo-name>
 # Peek at the event queue
 docker exec bonsai-<repo-name> python3 -c \
   'import sqlite3; [print(r) for r in sqlite3.connect("/opt/bonsai/db/bonsai.db").execute("SELECT id, event_name, action, repo_full_name, subject_number, status FROM events ORDER BY id DESC LIMIT 10")]'
+
+# Watch all your runners at once (queue status on localhost)
+./bonsai/monitor/start.sh   # → open http://127.0.0.1:8889/  (see bonsai/monitor/README.md)
+./bonsai/monitor/stop.sh
 
 # Stop / start without losing state (the queue lives on disk in the container)
 docker stop bonsai-<repo-name>

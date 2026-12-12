@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 .DS_Store
+bonsai/monitor/.monitor.pid
+bonsai/monitor/monitor.log
