@@ -50,12 +50,19 @@ RUN ARCH=$(dpkg --print-architecture); \
     tar -xzf "actions-runner-linux-${ARCH}-${RUNNER_VERSION}.tar.gz" -C /opt/gh-runner && \
     rm -f "actions-runner-linux-${ARCH}-${RUNNER_VERSION}.tar.gz"
 
-# Bonsai scripts
-COPY scripts/enqueue.py  /opt/bonsai/enqueue.py
-COPY scripts/listener.py /opt/bonsai/listener.py
-COPY scripts/gh_token.py /opt/bonsai/gh_token.py
-COPY entrypoint.sh       /opt/bonsai/entrypoint.sh
-RUN chmod +x /opt/bonsai/enqueue.py /opt/bonsai/listener.py /opt/bonsai/gh_token.py /opt/bonsai/entrypoint.sh \
+# Bonsai scripts (the orchestrator + listener share schema.py and gitutil.py;
+# send_message.py is the tool the agent roles use to send messages)
+COPY scripts/enqueue.py      /opt/bonsai/enqueue.py
+COPY scripts/listener.py    /opt/bonsai/listener.py
+COPY scripts/orchestrator.py /opt/bonsai/orchestrator.py
+COPY scripts/schema.py      /opt/bonsai/schema.py
+COPY scripts/gitutil.py     /opt/bonsai/gitutil.py
+COPY scripts/send_message.py /opt/bonsai/send_message.py
+COPY scripts/gh_token.py    /opt/bonsai/gh_token.py
+COPY entrypoint.sh          /opt/bonsai/entrypoint.sh
+RUN chmod +x /opt/bonsai/enqueue.py /opt/bonsai/listener.py /opt/bonsai/orchestrator.py \
+    /opt/bonsai/schema.py /opt/bonsai/gitutil.py /opt/bonsai/send_message.py \
+    /opt/bonsai/gh_token.py /opt/bonsai/entrypoint.sh \
     && mkdir -p /opt/bonsai/db /opt/bonsai/work /opt/bonsai/logs
 
 # The runner's config.sh checks dependencies with relative paths (./bin/...),
