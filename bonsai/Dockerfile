@@ -17,6 +17,7 @@ ENV RUNNER_ALLOW_RUNASROOT=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl wget gnupg git python3 \
       python3-cryptography \
+      procps \
       libicu74 \
    && rm -rf /var/lib/apt/lists/*
 # libicu74 is required by the runner's .NET runtime (a slim, explicit

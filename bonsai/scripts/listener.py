@@ -10,6 +10,13 @@ Polls the SQLite event queue. For each pending event it:
      (human -> implementer -> tester -> reviewer),
    - pull request events       -> ``review`` workflow (reviewer only);
 3. marks the event done/failed.
+
+The entrypoint launches the listener as
+``python3 listener.py --watchdog-token <token>``; the token is a
+per-container-start marker that ``manage.sh`` matches against so it can
+tell the real listener apart from any other process that happens to run
+this same script (the agent testing it, a manual command, ...). The
+argument itself is ignored.
 """
 
 import json
