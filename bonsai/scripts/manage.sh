@@ -280,9 +280,15 @@ for r in rows:
         de -e "BONSAI_DB_ID=$ID" -e "BONSAI_DB_STATUS=$STATUS" python3 -c '
 import os, sqlite3
 conn = sqlite3.connect("/opt/bonsai/db/bonsai.db")
-n = conn.execute("UPDATE events SET status=? WHERE id=?", (os.environ["BONSAI_DB_STATUS"], int(os.environ["BONSAI_DB_ID"]))).rowcount
+# Read the env values into locals first: the payload is wrapped in single
+# quotes on the bash side, so every character in it must be double-quoted
+# for Python lookups. Using plain local names in the f-string keeps it
+# safe on both sides.
+db_id = os.environ["BONSAI_DB_ID"]
+db_status = os.environ["BONSAI_DB_STATUS"]
+n = conn.execute("UPDATE events SET status=? WHERE id=?", (db_status, int(db_id))).rowcount
 conn.commit()
-print(f"Updated {n} row(s): event #{os.environ['BONSAI_DB_ID']} -> {os.environ['BONSAI_DB_STATUS']}")
+print(f"Updated {n} row(s): event #{db_id} -> {db_status}")
 if n == 0: print("WARNING: no row with that id exists.")
 '
         ;;
