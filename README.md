@@ -180,7 +180,7 @@ container. It condenses the most useful `docker` / `docker exec` commands into
 short, memorable verbs. Running it with no arguments prints the full reference:
 
 ```bash
-# Health check: container, runner, listener and queue at a glance
+# Health check: container, runner, orchestrator, listener, agents and queue
 ./bonsai/scripts/manage.sh status
 
 # Container lifecycle (the queue is kept on disk)
