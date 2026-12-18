@@ -64,30 +64,16 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
-DB_PATH = os.environ.get("BONSAI_DB", "/opt/bonsai/db/bonsai.db")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import schema  # noqa: E402
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS events (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    received_at     TEXT    NOT NULL,
-    event_name      TEXT    NOT NULL,
-    action          TEXT    NOT NULL DEFAULT '',
-    repo_full_name  TEXT    NOT NULL,
-    subject_type    TEXT,
-    subject_number  INTEGER,
-    subject_url     TEXT,
-    comment_id      INTEGER,
-    sender_login    TEXT,
-    payload         TEXT    NOT NULL,
-    status          TEXT    NOT NULL DEFAULT 'pending'
-);
-"""
+DB_PATH = os.environ.get("BONSAI_DB", "/opt/bonsai/db/bonsai.db")
 
 
 def _connect():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
-    conn.executescript(SCHEMA)
+    schema.init(conn)
     return conn
 
 

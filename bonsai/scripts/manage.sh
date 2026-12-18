@@ -18,11 +18,18 @@
 #   ./manage.sh run tail <id>              follow an agent run transcript
 #   ./manage.sh tail <type> <number>       follow agent runs of a PR/issue,
 #                                          type = issue | pr
+#   ./manage.sh orchestrator status        is the orchestrator running/paused?
+#   ./manage.sh orchestrator stop          pause the orchestrator (no new
+#                                          roles are woken; in-flight runs finish)
+#   ./manage.sh orchestrator start         resume the orchestrator
+#   ./manage.sh orchestrator restart       stop + start the orchestrator
 #   ./manage.sh listener status            is the listener running/paused?
 #   ./manage.sh listener stop              pause the listener (runner stays up)
 #   ./manage.sh listener start             resume the listener
 #   ./manage.sh listener restart           stop + start the listener
+#   ./manage.sh agent status               how many agent (role) processes are running?
 #   ./manage.sh agent stop                 kill the currently running agent
+#                                          (there can be several - one per role)
 #   ./manage.sh runner status              is the runner running/paused?
 #   ./manage.sh runner stop                pause the runner (listener stays up)
 #   ./manage.sh runner start               resume the runner
@@ -137,6 +144,19 @@ else
   LISTENER_PATTERN='^python3 /opt/bonsai/listener\.py( |$)'
 fi
 
+# Identify the orchestrator by the per-startup token the entrypoint watchdog
+# passes it as --orchestrator-token (stored in /opt/bonsai/orchestrator.token).
+# Same reasoning as the listener: only the watchdog-launched orchestrator
+# carries that exact command line, so a process that merely runs
+# 'python3 /opt/bonsai/orchestrator.py' is never mistaken for the real one.
+# On images older than the token, fall back to the anchored match.
+ORCHESTRATOR_TOKEN="$(de sh -c 'cat /opt/bonsai/orchestrator.token 2>/dev/null' || true)"
+if [ -n "$ORCHESTRATOR_TOKEN" ]; then
+  ORCHESTRATOR_PATTERN="^python3 /opt/bonsai/orchestrator\.py --orchestrator-token ${ORCHESTRATOR_TOKEN}\$"
+else
+  ORCHESTRATOR_PATTERN='^python3 /opt/bonsai/orchestrator\.py( |$)'
+fi
+
 # --- commands ----------------------------------------------------------------
 CMD="$1"; shift
 sub="${1:-}"
@@ -159,6 +179,14 @@ case "$CMD" in
       fi
       # Report the actual process state first: a live listener is "running"
       # even if a stale sentinel exists, so an out-of-sync image is visible.
+      if de pgrep -f "$ORCHESTRATOR_PATTERN" >/dev/null 2>&1; then
+        OSTATE="running"
+      elif de test -f /opt/bonsai/orchestrator.paused >/dev/null 2>&1; then
+        OSTATE="paused (stopped via 'manage.sh orchestrator stop')"
+      else
+        OSTATE="stopped"
+      fi
+      echo "Orchestrator: $OSTATE"
       if de pgrep -f "$LISTENER_PATTERN" >/dev/null 2>&1; then
         LSTATE="running"
       elif de test -f /opt/bonsai/listener.paused >/dev/null 2>&1; then
@@ -167,10 +195,13 @@ case "$CMD" in
         LSTATE="stopped"
       fi
       echo "Listener:  $LSTATE"
-      if de pgrep -f "[o]pencode" >/dev/null 2>&1; then
-        echo "Agent:     running (kill it with 'manage.sh agent stop')"
+      # There can be more than one agent at once (one opencode run per role
+      # that is awake), so report the count rather than a plain running/idle.
+      AGENT_COUNT="$(de pgrep -f "[o]pencode" 2>/dev/null | wc -l | tr -d ' ' || true)"
+      if [ "$AGENT_COUNT" -gt 0 ]; then
+        echo "Agents:    $AGENT_COUNT running (roles share one folder per subject; kill with 'manage.sh agent stop')"
       else
-        echo "Agent:     idle"
+        echo "Agents:    idle"
       fi
       QUEUE="$(de python3 -c '
 import sqlite3
@@ -479,6 +510,18 @@ print("\n".join(files))
   agent)
     require_up
     case "$sub" in
+      status)
+        # There can be more than one agent running at once - one opencode run
+        # per role that is currently awake (implementer/tester/reviewer).
+        # We cannot tell the role from the process command line, so we report
+        # the count.
+        RUNNING="$(de pgrep -f "[o]pencode" 2>/dev/null | wc -l | tr -d ' ' || true)"
+        if [ "$RUNNING" -gt 0 ]; then
+          echo "Agents: $RUNNING role process(es) running."
+        else
+          echo "Agents: none running."
+        fi
+        ;;
       stop)
         # `|| true`: pgrep exits 1 when nothing matches, and under
         # set -euo pipefail that would otherwise kill the script.
@@ -486,14 +529,64 @@ print("\n".join(files))
         if [ "$KILLED" -gt 0 ]; then
           de sh -c 'pkill -f "[o]pencode" || true'
           echo "Killed $KILLED running agent process(es)."
-          echo "The affected event will be marked failed by the listener."
-          echo "Requeue it afterwards with: manage.sh db set <id> pending"
+          echo "Any flow interrupted this way stays parked on its subject;"
+          echo "the orchestrator resumes it from the message database."
         else
-          echo "No agent (opencode) process is currently running."
+          echo "No agent (opencode) processes are currently running."
         fi
         ;;
       *)
-        echo "usage: manage.sh agent stop" >&2
+        echo "usage: manage.sh agent status|stop" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
+  orchestrator)
+    require_up
+    case "$sub" in
+      status)
+        # Report the actual process state first: a live orchestrator is
+        # "running" even if a stale sentinel exists.
+        if de pgrep -f "$ORCHESTRATOR_PATTERN" >/dev/null 2>&1; then
+          echo "Orchestrator: running"
+        elif de test -f /opt/bonsai/orchestrator.paused >/dev/null 2>&1; then
+          echo "Orchestrator: paused (use 'manage.sh orchestrator start' to resume)"
+        else
+          echo "Orchestrator: stopped"
+        fi
+        ;;
+      stop)
+        if de pgrep -f "$ORCHESTRATOR_PATTERN" >/dev/null 2>&1; then
+          de -e "PAT=$ORCHESTRATOR_PATTERN" sh -c 'touch /opt/bonsai/orchestrator.paused; pkill -f "$PAT" || true'
+          echo "Orchestrator stopped (paused). No new roles will be woken."
+          echo "In-flight agent runs finish, pending messages stay in the database."
+        else
+          # Set the sentinel even though nothing is running: this can hit
+          # during the watchdog's 5 s restart window, and the sentinel keeps
+          # the orchestrator from coming back on its own.
+          de sh -c 'touch /opt/bonsai/orchestrator.paused'
+          echo "Orchestrator is not running; paused sentinel set, so it will not auto-restart."
+        fi
+        ;;
+      start)
+        # Always clear the sentinel: if the orchestrator is live, the
+        # sentinel is stale and should not remain; if it is stopped, clearing
+        # it is what lets the watchdog bring it back.
+        de sh -c 'rm -f /opt/bonsai/orchestrator.paused'
+        if de pgrep -f "$ORCHESTRATOR_PATTERN" >/dev/null 2>&1; then
+          echo "Orchestrator is already running."
+        else
+          echo "Orchestrator resumed - the entrypoint watchdog will restart it within a few seconds."
+        fi
+        ;;
+      restart)
+        de -e "PAT=$ORCHESTRATOR_PATTERN" sh -c 'touch /opt/bonsai/orchestrator.paused; pkill -f "$PAT" || true'
+        de sh -c 'rm -f /opt/bonsai/orchestrator.paused'
+        echo "Orchestrator restarted (watchdog will (re)start it within a few seconds)."
+        ;;
+      *)
+        echo "usage: manage.sh orchestrator status|stop|start|restart" >&2
         exit 1
         ;;
     esac

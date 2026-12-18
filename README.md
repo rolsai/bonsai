@@ -73,14 +73,17 @@ GitHub event                    local machine
    row per event, with a status (`pending → processing → done / failed`) so
    events are never silently lost and can be inspected at any time. No server,
    no daemon, no external dependency.
-3. **Act** — a tiny Python listener polls the queue. For each event it clones
-   (or refreshes) the repository, feeds a compact prompt to OpenCode, and lets
-   the agent decide and act on GitHub. Every agent run is logged locally.
+3. **Act** — a tiny Python listener polls the queue and, for each event,
+   writes a message into the flow's message database. A separate
+   **orchestrator** daemon watches that database and wakes the agent role
+   (implementer / tester / reviewer) in a per-subject checkout via OpenCode.
+   The roles act on GitHub through the `gh` CLI and talk to each other and the
+   human through the orchestrator. Every agent run is logged locally.
 
 ## What gets installed in your repository
 
 Bonsai is designed to be installed into **any** repository by **copying**
-a single workflow file (`bonsai/scripts/install.sh` does this for you, then
+its files (`bonsai/scripts/install.sh` does this for you, then
 commits and pushes a branch and tells you which PR to open):
 
 - `.github/workflows/bonsai.yml` — the event-capture workflow. Its
@@ -88,35 +91,50 @@ commits and pushes a branch and tells you which PR to open):
   `my-app[bot]`); `install.sh` fills it in for you. The workflow
   **skips events caused by the agent itself**, so it never reacts to its
   own comments while still reacting to yours.
+- `AGENTS.md` + `bonsai/agents/` — the agent guidance: a minimal root
+  entry point (`AGENTS.md`) that points at the shared rules
+  (`common.md`) and the one short file per role, so each role can read its
+  instructions from its own working tree.
 
-Everything else — the runner, the queue, the listener, the agent runtime —
-lives inside one Docker container on your machine and is set up by a single
-script.
+Everything else — the runner, the queue, the listener, the orchestrator, the
+agent runtime — lives inside one Docker container on your machine and is set
+up by a single script.
 
 > **Why copy instead of submodule?** GitHub Actions only reads workflows from
 > the repository's root `.github/workflows/` directory, so a submodule cannot
-> carry the workflow by itself. Copying the file keeps the consumer repo clean,
-> version-pinned, and easy to review.
+> carry the workflow by itself. Copying the files keeps the consumer repo
+> clean, version-pinned, and easy to review.
 
 ## Repository layout
 
 ```
 bonsai/
 ├── README.md                  ← you are here
+├── CHANGELOG.md              ← what was built in each release
+├── AGENTS.md                 ← agent entry point (points at bonsai/agents/)
 ├── .github/
 │   └── workflows/
 │       └── bonsai.yml        ← workflow that captures GitHub events (agent_login inside)
-├── bonsai/
-│   ├── Dockerfile            ← ubuntu image: runner + opencode + gh + python
-│   ├── entrypoint.sh         ← configures runner, generates opencode config,
-│   │                           starts runner + listener (listener under a watchdog)
-│   └── scripts/
-│       ├── enqueue.py        ← writes an event into the SQLite queue
-│       ├── listener.py       ← polls the queue, drives opencode
-│       ├── gh_token.py       ← mints GitHub App installation tokens
-│       ├── setup.sh          ← interactive local setup (build, run, install)
-│       ├── install.sh        ← copies the workflow into a target repo
-│       └── manage.sh         ← day-to-day container, queue & agent management
+└── bonsai/
+    ├── Dockerfile            ← ubuntu image: runner + opencode + gh + python
+    ├── entrypoint.sh         ← configures runner, generates opencode config,
+    │                           starts runner + orchestrator + listener (watchdogs)
+    ├── agents/               ← agent guidance (shared + one file per role)
+    │   ├── common.md         ← shared message protocol, working rules
+    │   ├── implementer.md    ← role: implement the issue, manual e2e checks
+    │   ├── tester.md         ← role: minimal, reproducible, CI-runnable tests
+    │   └── reviewer.md       ← role: line-referenced review, PR, human report
+    └── scripts/
+        ├── enqueue.py        ← writes an event into the SQLite queue
+        ├── listener.py       ← polls the queue, writes inbound messages
+        ├── orchestrator.py   ← daemon: multi-role agent flow per subject
+        ├── send_message.py   ← agent tool: write a message to the flow DB
+        ├── schema.py         ← all SQLite DDL (one place, no drift)
+        ├── gitutil.py        ← git helpers (per-subject checkouts)
+        ├── gh_token.py       ← mints GitHub App installation tokens
+        ├── setup.sh          ← interactive local setup (build, run, install)
+        ├── install.sh        ← copies workflow + agent files into a target repo
+        └── manage.sh         ← day-to-day container, queue & agent management
 ```
 
 ## Prerequisites
@@ -162,7 +180,7 @@ container. It condenses the most useful `docker` / `docker exec` commands into
 short, memorable verbs. Running it with no arguments prints the full reference:
 
 ```bash
-# Health check: container, runner, listener and queue at a glance
+# Health check: container, runner, orchestrator, listener, agents and queue
 ./bonsai/scripts/manage.sh status
 
 # Container lifecycle (the queue is kept on disk)
@@ -182,13 +200,19 @@ short, memorable verbs. Running it with no arguments prints the full reference:
 ./bonsai/scripts/manage.sh tail issue 12      # follow all runs of an issue
 ./bonsai/scripts/manage.sh tail pr 7          # ... or of a PR
 
+# Orchestrator control (drives the agent flows; one per container)
+./bonsai/scripts/manage.sh orchestrator status
+./bonsai/scripts/manage.sh orchestrator stop  # pause; no new roles are woken
+./bonsai/scripts/manage.sh orchestrator start # resume
+./bonsai/scripts/manage.sh orchestrator restart
+
 # Listener control
 ./bonsai/scripts/manage.sh listener status
 ./bonsai/scripts/manage.sh listener stop      # pause; the runner stays up
 ./bonsai/scripts/manage.sh listener start     # resume
 ./bonsai/scripts/manage.sh listener restart
 
-# Kill the currently running agent
+# Kill the currently running agent (or all of them at once)
 ./bonsai/scripts/manage.sh agent stop        # requeue with: db set <id> pending
 
 # Runner control
@@ -205,19 +229,20 @@ short, memorable verbs. Running it with no arguments prints the full reference:
 When several bonsai containers run on one machine, target a specific one with
 `-c <name>` or `-R <owner>/<repo>`.
 
-Under the hood, the listener runs under a small watchdog inside the container:
-if it crashes, it is restarted after 5 seconds unless it was deliberately
-paused with `listener stop` (which leaves a sentinel file in place, so the
-pause survives container restarts). The same sentinel mechanism is used for
-the runner (`runner stop`), so a runner pause also survives container
-restarts. The container itself is kept alive by `tail -f /dev/null`, so the
-listener can be stopped and restarted independently of the runner.
+Under the hood, both the **orchestrator** and the **listener** run under a
+small watchdog inside the container: if either crashes, it is restarted after
+5 seconds unless it was deliberately paused (`orchestrator stop` /
+`listener stop`), which leaves a sentinel file in place so the pause survives
+container restarts. The same sentinel mechanism is used for the runner
+(`runner stop`), so a runner pause also survives container restarts. The
+container itself is kept alive by `tail -f /dev/null`, so the orchestrator
+and listener can be stopped and restarted independently of the runner.
 
-The watchdog starts the listener with a per-startup token on its command
-line (`--watchdog-token <token>`); `manage.sh` matches that token, so the
-listener is identified precisely and a process that merely runs the same
-`python3 listener.py` command (the agent testing it, a manual command, ...)
-is never mistaken for the real one.
+Each watchdog starts its process with a per-startup token on the command
+line (`--orchestrator-token <token>` / `--watchdog-token <token>`);
+`manage.sh` matches that token, so each process is identified precisely and a
+process that merely runs the same script (a manual command, a test, ...) is
+never mistaken for the real one.
 
 > Every `manage.sh` command is just a wrapper around plain `docker` calls, so
 > you can always fall back to those (e.g. `docker logs -f bonsai-<repo-name>`).
@@ -255,8 +280,6 @@ All behaviour is controlled by environment variables on the container:
 >
 > There is a second workflow variable, `allowed_senders`: a comma-separated list of GitHub logins that may trigger the agent at all. The self-skip (`agent_login`) is applied on top of this, so the agent never reacts to its own events even if its login is in the list. `install.sh` overwrites both values for every target repo (it does not inherit the self-hosted values), defaulting `allowed_senders` to the repo owner so a public repo cannot be woken by strangers. Add trusted collaborators to the list if you want them to trigger the agent.
 
-## Roadmap
+## Releases
 
-**v1** (this release) is a single, event-driven agent working out of a local
-SQLite queue, with one container per repository. Everything is configured by
-`setup.sh`, and the agent is driven by a compact prompt plus the `gh` CLI.
+See [`CHANGELOG.md`](CHANGELOG.md) for what was built in each version.

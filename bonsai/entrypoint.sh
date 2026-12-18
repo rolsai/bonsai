@@ -78,11 +78,13 @@ fi
 # 3. Start services.
 #    - runner in the background (skipped while the runner.paused sentinel
 #      left by manage.sh is in place, so a pause survives restarts)
-#    - listener under a small watchdog: if it crashes it is restarted
-#      after 5 seconds, unless it was deliberately stopped via
-#      manage.sh (which leaves the sentinel file below in place)
-#    - the container is kept alive by `tail`, so the listener can be
-#      stopped/started independently of the runner
+#    - orchestrator under a small watchdog: the long-running daemon that
+#      drives the multi-role agent flows; restarted after 5s if it crashes,
+#      unless deliberately stopped via manage.sh (sentinel file)
+#    - listener under a small watchdog: enqueues inbound events; restarted
+#      after 5s if it crashes, unless deliberately stopped via manage.sh
+#    - the container is kept alive by `tail`, so the listener and
+#      orchestrator can be stopped/started independently of the runner
 # ---------------------------------------------------------------------------
 LISTENER_PAUSED_FILE=/opt/bonsai/listener.paused
 
@@ -97,6 +99,14 @@ LISTENER_TOKEN_FILE=/opt/bonsai/listener.token
 LISTENER_TOKEN="$(head -c 8 /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
 printf '%s' "$LISTENER_TOKEN" > "$LISTENER_TOKEN_FILE"
 
+# Same marker treatment for the orchestrator daemon: a per-startup token on
+# its command line (--orchestrator-token) so manage.sh can identify the real
+# orchestrator and never mistake another process for it.
+ORCHESTRATOR_PAUSED_FILE=/opt/bonsai/orchestrator.paused
+ORCHESTRATOR_TOKEN_FILE=/opt/bonsai/orchestrator.token
+ORCHESTRATOR_TOKEN="$(head -c 8 /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
+printf '%s' "$ORCHESTRATOR_TOKEN" > "$ORCHESTRATOR_TOKEN_FILE"
+
 if [ -f /opt/gh-runner/.runner ]; then
   if [ -f "$RUNNER_PAUSED_FILE" ]; then
     # Deliberately stopped by manage.sh: stay out of the way.
@@ -108,6 +118,26 @@ if [ -f /opt/gh-runner/.runner ]; then
 else
   echo "[entrypoint] runner not registered yet; will start once you register it manually"
 fi
+
+echo "[entrypoint] starting orchestrator (watchdog enabled) ..."
+(
+  while true; do
+    if [ -f "$ORCHESTRATOR_PAUSED_FILE" ]; then
+      # Deliberately stopped by manage.sh: stay out of the way.
+      sleep 5
+      continue
+    fi
+    # `|| true`: the orchestrator is *expected* to exit non-zero when
+    # manage.sh pkills it (or when it crashes). See the listener note above
+    # for why this keeps the watchdog alive.
+    python3 /opt/bonsai/orchestrator.py --orchestrator-token "$ORCHESTRATOR_TOKEN" || true
+    if [ -f "$ORCHESTRATOR_PAUSED_FILE" ]; then
+      continue
+    fi
+    echo "[entrypoint] orchestrator exited unexpectedly; restarting in 5s ..."
+    sleep 5
+  done
+) &
 
 echo "[entrypoint] starting listener (watchdog enabled) ..."
 (
