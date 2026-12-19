@@ -63,12 +63,12 @@ if [ ! -f /opt/gh-runner/.runner ]; then
       echo "[entrypoint] self-hosted runner registered."
     else
       echo "[entrypoint] ERROR: runner registration failed (bad token? repo access?)."
-      echo "[entrypoint] The container stays running - install.sh will offer to"
+      echo "[entrypoint] The container stays running - setup.sh will offer to"
       echo "[entrypoint] register the runner for you interactively."
     fi
   else
     echo "[entrypoint] WARNING: no BONSAI_ADMIN_TOKEN given; runner NOT registered."
-    echo "[entrypoint] install.sh will offer to register the self-hosted runner for you."
+    echo "[entrypoint] setup.sh will offer to register the self-hosted runner for you."
   fi
 else
   echo "[entrypoint] runner already configured"

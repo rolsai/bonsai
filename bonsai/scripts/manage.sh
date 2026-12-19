@@ -14,6 +14,7 @@
 #   ./manage.sh create -R owner/repo [flags]
 #                                          build the image (if missing) + create
 #                                          and start the container; flags:
+#                                            --rebuild           rebuild the image even if it exists
 #                                            --name N            runner name shown in GitHub
 #                                            --admin-token T     PAT to auto-register the runner
 #                                            --auth app|pat      agent identity kind
@@ -147,7 +148,7 @@ if [ "$CMD" != "create" ]; then
       echo "ERROR: multiple bonsai containers found ($NAMES). Pick one with -c." >&2
       exit 1
     else
-      echo "ERROR: no bonsai-* container found. Run ./bonsai/scripts/install.sh first." >&2
+      echo "ERROR: no bonsai-* container found. Run ./bonsai/scripts/setup.sh first." >&2
       exit 1
     fi
   fi
@@ -226,7 +227,7 @@ case "$CMD" in
     # Build the image (if missing) and create + start the container.
     # All environment is taken from flags: the agent identity ("setup auth"),
     # the local LLM, the runner, and optional tuning. Non-interactive on
-    # purpose - install.sh is the interactive wrapper around this.
+    # purpose - setup.sh is the interactive wrapper around this.
     C_REPO=""
     C_RUNNER_NAME=""
     C_ADMIN_TOKEN=""
@@ -243,9 +244,11 @@ case "$CMD" in
     C_LLM_KEY=""
     C_POLL=""
     C_RUN_TIMEOUT=""
+    C_REBUILD=0
     while [ $# -gt 0 ]; do
       case "$1" in
         -R|--repo) C_REPO="$2"; shift 2 ;;
+        --rebuild) C_REBUILD=1; shift ;;
         --name) C_RUNNER_NAME="$2"; shift 2 ;;
         --admin-token) C_ADMIN_TOKEN="$2"; shift 2 ;;
         --auth) C_AUTH="$2"; shift 2 ;;
@@ -299,8 +302,8 @@ case "$CMD" in
       *) echo "ERROR: --auth must be 'app' or 'pat' (got: $C_AUTH)." >&2; exit 1 ;;
     esac
 
-    # Build the image if it is missing.
-    if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    # Build the image if it is missing (or always, when --rebuild is given).
+    if [ "$C_REBUILD" -ne 1 ] && docker image inspect "$IMAGE" >/dev/null 2>&1; then
       echo "Docker image $IMAGE is present."
     else
       echo "Building Docker image $IMAGE ..."

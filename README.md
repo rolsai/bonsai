@@ -19,10 +19,10 @@ comments; the agent talks back the same way.
 From a checkout of this repository, just run:
 
 ```bash
-./bonsai/scripts/install.sh
+./bonsai/scripts/setup.sh
 ```
 
-`install.sh` is the interactive onboarding wizard. It walks you through:
+`setup.sh` is the interactive onboarding wizard. It walks you through:
 
 1. the **target repository** (`owner/repo`)
 2. **your PAT** (admin on the repo) — used to register the self-hosted runner
@@ -40,19 +40,19 @@ From a checkout of this repository, just run:
 
 It then drives `manage.sh` to **create the container** (building the image if
 needed), **register the self-hosted runner** (automatically, or by pasting the
-token GitHub shows you), **send a test query to verify the LLM connection**, and
-offer to **install the workflow into a local checkout of your repo** (asking
-you for its path and the allowed senders). If you decline, re-running
-`install.sh` later returns straight to this step — an existing container is
-left as-is.
+token GitHub shows you), **verifies the LLM connection with a test query**,
+and offers to **install the workflow into a local checkout of your repo**
+(via `install.sh`, asking you for its path and the allowed senders). If you
+decline, you can install it later with `install.sh` directly.
 
 Once it is up and running, `./bonsai/scripts/manage.sh` is your day-to-day
 control panel for the container — see [Operating the container](#operating-the-container).
 
 > **Design note:** `manage.sh` is the *atomic, non-interactive* layer — one
-> operation per call, plain flags, no prompts. `install.sh` is the
+> operation per call, plain flags, no prompts. `setup.sh` is the
 > *interactive* layer on top of it: it asks the questions, then calls the
-> `manage.sh` operations. You can skip the wizard and compose the pieces
+> `manage.sh` operations. `install.sh` stays the plain, scriptable installer
+> for the workflow files. You can skip the wizard and compose the pieces
 > yourself.
 
 ## How it works
@@ -142,9 +142,11 @@ bonsai/
         ├── schema.py         ← all SQLite DDL (one place, no drift)
         ├── gitutil.py        ← git helpers (per-subject checkouts)
         ├── gh_token.py       ← mints GitHub App installation tokens
-        ├── install.sh        ← interactive onboarding: asks the questions,
-        │                       drives manage.sh (create, runner register),
-        │                       then installs the workflow files into the repo
+        ├── setup.sh          ← interactive onboarding wizard: asks the
+        │                       questions, then delegates to manage.sh
+        │                       (create, runner register) + install.sh
+        ├── install.sh        ← scriptable: copies workflow + agent files
+        │                       into a target repo, pushes a PR branch
         └── manage.sh         ← atomic, non-interactive container ops:
                                   create/destroy, runner register/deregister,
                                   db create/delete, queue, run, listener/runner/...
@@ -158,7 +160,7 @@ bonsai/
   Windows, add `host.docker.internal` to `/etc/hosts` pointing at the WSL2
   default gateway.
 - **A local LLM** — any OpenAI-compatible server with **tool calling** support,
-  e.g. vLLM, Ollama or LM Studio. `install.sh` auto-detects the model from your
+  e.g. vLLM, Ollama or LM Studio. `setup.sh` auto-detects the model from your
   endpoint's `/models` and configures OpenCode for you; leave the endpoint
   empty to use OpenCode's built-in free models.
 - **A GitHub App** (recommended) — see [Agent identity](#agent-identity).
@@ -293,7 +295,7 @@ All behaviour is controlled by environment variables on the container:
 | `BONSAI_POLL_INTERVAL` | no | Queue poll interval in seconds (default `5`) |
 | `BONSAI_RUN_TIMEOUT` | no | Max seconds for one agent run (default `1800`) |
 
-\* Skippable: if you skip the PAT in `install.sh`, the container still starts and you can register the self-hosted runner later with `manage.sh runner register -t <token>` (the install script prints a guide).
+\* Skippable: if you skip the PAT in `setup.sh`, the container still starts and you can register the self-hosted runner later with `manage.sh runner register -t <token>` (the wizard prints a guide).
 
 > Note: the agent's **login** (used to skip its own events) is **not** a container env var. It is the `agent_login` variable inside the installed workflow file (`.github/workflows/bonsai.yml`), which the workflow reads on every run. `install.sh` fills it in for you.
 >
