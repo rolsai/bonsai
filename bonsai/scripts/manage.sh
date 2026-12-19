@@ -29,11 +29,6 @@
 #                                            --llm-key KEY       LLM API key (if required)
 #                                            --poll-interval N   seconds between queue checks
 #                                            --run-timeout N     max seconds for one agent run
-#   ./manage.sh install --dir <checkout> --login <agent-login> [flags]
-#                                          install the workflow + agent files into a local
-#                                          checkout of the target repo; flags:
-#                                            --branch N          (default bonsai/install)
-#                                            --senders LIST        (default: the repo owner)
 #   ./manage.sh queue [N]                  list the last N queue events
 #   ./manage.sh db create                  create the queue database (no-op if it exists)
 #   ./manage.sh db delete                  delete the queue database
@@ -127,10 +122,9 @@ IMAGE="bonsai:harness"
 CMD="$1"; shift
 sub="${1:-}"
 
-# Everything except `create`/`install` needs Docker and a target container.
-# `create` builds/starts the container itself; `install` only touches a local
-# git checkout, so it must also work on machines without Docker running.
-if [ "$CMD" != "install" ] && [ "$CMD" != "create" ]; then
+# Everything except `create` needs Docker and an existing target container:
+# `create` builds/starts the container itself.
+if [ "$CMD" != "create" ]; then
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
     echo "ERROR: Docker is not available or the daemon is not running." >&2
     exit 1
@@ -203,8 +197,8 @@ de() {
 # agent testing it, a manual command, a test script - is never mistaken
 # for the real listener. On images older than the token, fall back to
 # the anchored command-line match.
-# (Skipped for `create`/`install`: they do not talk to an existing container.)
-if [ "$CMD" != "install" ] && [ "$CMD" != "create" ]; then
+# (Skipped for `create`: it does not talk to an existing container yet.)
+if [ "$CMD" != "create" ]; then
   LISTENER_TOKEN="$(de sh -c 'cat /opt/bonsai/listener.token 2>/dev/null' || true)"
   if [ -n "$LISTENER_TOKEN" ]; then
     LISTENER_PATTERN="^python3 /opt/bonsai/listener\.py --watchdog-token ${LISTENER_TOKEN}\$"
@@ -928,110 +922,6 @@ print("\n".join(files))
         exit 1
         ;;
     esac
-    ;;
-
-  install)
-    # Install the workflow + agent files into a local checkout of the target
-    # repo (host-side only - no Docker required). Copies the workflow, fills in
-    # the agent identity, commits on a branch, pushes, and prints a PR hint.
-    I_DIR=""
-    I_LOGIN=""
-    I_BRANCH="bonsai/install"
-    I_SENDERS="__UNSET__"
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --dir) I_DIR="$2"; shift 2 ;;
-        --login) I_LOGIN="$2"; shift 2 ;;
-        --branch) I_BRANCH="$2"; shift 2 ;;
-        --senders) I_SENDERS="$2"; shift 2 ;;
-        *) echo "ERROR: unknown option for install: $1" >&2; exit 1 ;;
-      esac
-    done
-    if [ -z "$I_DIR" ]; then
-      echo "ERROR: install requires --dir <path-to-local-checkout>." >&2
-      exit 1
-    fi
-    if [ ! -d "$I_DIR/.git" ]; then
-      echo "ERROR: $I_DIR is not a git repository." >&2
-      exit 1
-    fi
-    if [ ! -f "$REPO_DIR/.github/workflows/bonsai.yml" ]; then
-      echo "ERROR: cannot find $REPO_DIR/.github/workflows/bonsai.yml" >&2
-      exit 1
-    fi
-    echo "Target repo: $I_DIR"
-    echo "Source:      $REPO_DIR"
-
-    # Default the allowlist to the repo owner (safe for public repos) unless
-    # an explicit --senders value (even empty = no filter) was supplied.
-    REMOTE_URL="$(git -C "$I_DIR" remote get-url origin 2>/dev/null || echo "")"
-    OWNER_REPO="$(echo "$REMOTE_URL" | sed -E 's#(https?://|git@)github\.com[:/]##; s#\.git$##')"
-    OWNER="${OWNER_REPO%%/*}"
-    if [ "$I_SENDERS" = "__UNSET__" ]; then
-      I_SENDERS="$OWNER"
-    fi
-
-    git -C "$I_DIR" checkout main 2>/dev/null || true
-    git -C "$I_DIR" pull --ff-only || echo "WARN: could not fast-forward; continuing."
-
-    if git -C "$I_DIR" show-ref --verify --quiet "refs/heads/$I_BRANCH"; then
-      echo "ERROR: branch $I_BRANCH already exists in the target repo." >&2
-      exit 1
-    fi
-    git -C "$I_DIR" checkout -b "$I_BRANCH"
-
-    mkdir -p "$I_DIR/.github/workflows"
-    cp "$REPO_DIR/.github/workflows/bonsai.yml" "$I_DIR/.github/workflows/bonsai.yml"
-
-    # Copy the agent definitions so each role can read them from its tree.
-    if [ -f "$REPO_DIR/AGENTS.md" ] && [ -d "$REPO_DIR/bonsai/agents" ]; then
-      cp "$REPO_DIR/AGENTS.md" "$I_DIR/AGENTS.md"
-      mkdir -p "$I_DIR/bonsai/agents"
-      cp "$REPO_DIR"/bonsai/agents/*.md "$I_DIR/bonsai/agents/"
-      echo "Copied AGENTS.md + bonsai/agents/ into the target repo"
-    fi
-
-    # Overwrite agent_login + allowed_senders regardless of the template's
-    # current values, then verify each replacement.
-    TMP_FILE="$(mktemp)"
-    sed -E \
-      -e "s#^([[:space:]]*agent_login:).*\$#\1 \"$I_LOGIN\"#" \
-      -e "s#^([[:space:]]*allowed_senders:).*\$#\1 \"$I_SENDERS\"#" \
-      "$I_DIR/.github/workflows/bonsai.yml" > "$TMP_FILE"
-    mv "$TMP_FILE" "$I_DIR/.github/workflows/bonsai.yml"
-
-    if grep -qF "agent_login: \"$I_LOGIN\"" "$I_DIR/.github/workflows/bonsai.yml"; then
-      echo "Filled agent_login='$I_LOGIN' into .github/workflows/bonsai.yml"
-    else
-      echo "WARNING: could not verify agent_login='$I_LOGIN' in the workflow." >&2
-    fi
-    if grep -qF "allowed_senders: \"$I_SENDERS\"" "$I_DIR/.github/workflows/bonsai.yml"; then
-      echo "Filled allowed_senders='$I_SENDERS' into .github/workflows/bonsai.yml"
-    else
-      echo "WARNING: could not verify allowed_senders='$I_SENDERS' in the workflow." >&2
-    fi
-
-    git -C "$I_DIR" add .github/workflows/bonsai.yml
-    if [ -f "$I_DIR/AGENTS.md" ]; then
-      git -C "$I_DIR" add AGENTS.md bonsai/agents
-    fi
-    git -C "$I_DIR" commit -m "chore: add Bonsai agentic harness
-
-- .github/workflows/bonsai.yml: captures GitHub events on a self-hosted runner
-- agent_login variable: agent identity for self-event skipping (filled in at install time)
-- AGENTS.md + bonsai/agents/: multi-role agent definitions (implementer, tester, reviewer)"
-
-    git -C "$I_DIR" push -u origin "$I_BRANCH"
-
-    echo ""
-    echo "================================================"
-    echo " Installed on branch: $I_BRANCH"
-    echo " Open a PR to enable Bonsai, e.g.:"
-    echo ""
-    echo "   gh pr create -R $OWNER_REPO --head $I_BRANCH \\"
-    echo "     --title 'chore: add Bonsai agentic harness' \\"
-    echo "     --body 'Installs the Bonsai workflow + agent identity config.'"
-    echo "================================================"
     ;;
 
   *)

@@ -10,13 +10,14 @@
 #      use OpenCode's free models
 #   5. optional container tuning
 #
-# Then it drives manage.sh to create the container, register the runner,
-# verify the LLM, and optionally install the workflow into a local checkout
-# of the target repo. Every non-interactive step is a plain manage.sh call,
-# so each piece can also be invoked on its own:
+# Then it drives manage.sh to create the container and register the runner,
+# verifies the LLM, and installs the workflow + agent files into a local
+# checkout of the target repo. The container steps are plain manage.sh calls,
+# so each can also be invoked on its own:
 #   ./manage.sh create -R owner/repo [flags]
 #   ./manage.sh runner register -t <token>
-#   ./manage.sh install --dir <checkout> --login <login> --senders <list>
+# Re-running this script with the container already in place skips creation
+# and jumps straight to the workflow install step.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -326,79 +327,88 @@ read -rp "BONSAI_RUN_TIMEOUT - max seconds allowed for one agent run [1800]: " A
 read -rp "BONSAI_LLM_OUTPUT - max output tokens for the LLM [8192]: " ADV_LLM_OUTPUT
 
 # --- 5. Create the container (via manage.sh) --------------------------------
-section "Create the container"
-CREATE_ARGS=(-R "$TARGET_REPO")
-[ -n "$ADV_RUNNER_NAME" ] && CREATE_ARGS+=("--name" "$ADV_RUNNER_NAME")
-[ -n "$ADMIN_TOKEN" ] && CREATE_ARGS+=("--admin-token" "$ADMIN_TOKEN")
-
-if [ "$AUTH_CHOICE" = "1" ]; then
-  CREATE_ARGS+=("--auth" "app")
-  CREATE_ARGS+=("--app-id" "$APP_ID")
-  CREATE_ARGS+=("--installation-id" "$INSTALLATION_ID")
-  CREATE_ARGS+=("--pem" "$PEM_FILE")
-elif [ "$AUTH_CHOICE" = "2" ]; then
-  CREATE_ARGS+=("--auth" "pat")
-  CREATE_ARGS+=("--agent-token" "$AGENT_TOKEN")
-fi
-
-if [ -n "${LLM_URL:-}" ]; then
-  CREATE_ARGS+=("--llm-url" "$BASE_URL")
-  CREATE_ARGS+=("--llm-model" "$LLM_MODEL_ID")
-  CREATE_ARGS+=("--llm-name" "${LLM_NAME:-$LLM_MODEL_ID}")
-  [ -n "$LLM_CONTEXT" ] && CREATE_ARGS+=("--llm-context" "$LLM_CONTEXT")
-  [ -n "$ADV_LLM_OUTPUT" ] && CREATE_ARGS+=("--llm-output" "$ADV_LLM_OUTPUT")
-  [ -n "$LLM_KEY" ] && CREATE_ARGS+=("--llm-key" "$LLM_KEY")
-fi
-[ -n "$ADV_POLL_INTERVAL" ] && CREATE_ARGS+=("--poll-interval" "$ADV_POLL_INTERVAL")
-[ -n "$ADV_RUN_TIMEOUT" ] && CREATE_ARGS+=("--run-timeout" "$ADV_RUN_TIMEOUT")
-
-bash "$MANAGE" create "${CREATE_ARGS[@]}"
-
-# --- 5b. Make sure the self-hosted runner is registered -----------------------
+# The wizard is re-runnable: if the container already exists we skip creation
+# and the runner registration and jump straight to the workflow install step,
+# so "reinstall the harness files" is just re-running install.sh.
 CONTAINER_NAME="bonsai-$REPO_NAME"
-RUNNER_READY=0
-if [ -n "$ADMIN_TOKEN" ]; then
-  echo ""
-  echo "Waiting for the self-hosted runner to auto-register..."
-  for _ in $(seq 1 20); do
-    if docker exec "$CONTAINER_NAME" test -f /opt/gh-runner/.runner >/dev/null 2>&1; then
-      RUNNER_READY=1
-      break
-    fi
-    sleep 2
-  done
-  if [ "$RUNNER_READY" -eq 1 ]; then
-    echo "Self-hosted runner registered: $ADV_RUNNER_NAME"
-  fi
-fi
+if docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+  echo "Container $CONTAINER_NAME already exists - skipping creation."
+  echo "(To start from scratch, remove it first: manage.sh -c $CONTAINER_NAME destroy --force)"
+  echo "(Its runner is assumed already registered; use 'manage.sh runner register' if not.)"
+else
+  section "Create the container"
+  CREATE_ARGS=(-R "$TARGET_REPO")
+  [ -n "$ADV_RUNNER_NAME" ] && CREATE_ARGS+=("--name" "$ADV_RUNNER_NAME")
+  [ -n "$ADMIN_TOKEN" ] && CREATE_ARGS+=("--admin-token" "$ADMIN_TOKEN")
 
-if [ "$RUNNER_READY" -ne 1 ]; then
-  section "Manual self-hosted runner registration"
+  if [ "$AUTH_CHOICE" = "1" ]; then
+    CREATE_ARGS+=("--auth" "app")
+    CREATE_ARGS+=("--app-id" "$APP_ID")
+    CREATE_ARGS+=("--installation-id" "$INSTALLATION_ID")
+    CREATE_ARGS+=("--pem" "$PEM_FILE")
+  elif [ "$AUTH_CHOICE" = "2" ]; then
+    CREATE_ARGS+=("--auth" "pat")
+    CREATE_ARGS+=("--agent-token" "$AGENT_TOKEN")
+  fi
+
+  if [ -n "${LLM_URL:-}" ]; then
+    CREATE_ARGS+=("--llm-url" "$BASE_URL")
+    CREATE_ARGS+=("--llm-model" "$LLM_MODEL_ID")
+    CREATE_ARGS+=("--llm-name" "${LLM_NAME:-$LLM_MODEL_ID}")
+    [ -n "$LLM_CONTEXT" ] && CREATE_ARGS+=("--llm-context" "$LLM_CONTEXT")
+    [ -n "$ADV_LLM_OUTPUT" ] && CREATE_ARGS+=("--llm-output" "$ADV_LLM_OUTPUT")
+    [ -n "$LLM_KEY" ] && CREATE_ARGS+=("--llm-key" "$LLM_KEY")
+  fi
+  [ -n "$ADV_POLL_INTERVAL" ] && CREATE_ARGS+=("--poll-interval" "$ADV_POLL_INTERVAL")
+  [ -n "$ADV_RUN_TIMEOUT" ] && CREATE_ARGS+=("--run-timeout" "$ADV_RUN_TIMEOUT")
+
+  bash "$MANAGE" create "${CREATE_ARGS[@]}"
+
+  # --- 5b. Make sure the self-hosted runner is registered -------------------
+  RUNNER_READY=0
   if [ -n "$ADMIN_TOKEN" ]; then
-    echo "The runner did not register automatically (check: docker logs $CONTAINER_NAME)."
+    echo ""
+    echo "Waiting for the self-hosted runner to auto-register..."
+    for _ in $(seq 1 20); do
+      if docker exec "$CONTAINER_NAME" test -f /opt/gh-runner/.runner >/dev/null 2>&1; then
+        RUNNER_READY=1
+        break
+      fi
+      sleep 2
+    done
+    if [ "$RUNNER_READY" -eq 1 ]; then
+      echo "Self-hosted runner registered: $ADV_RUNNER_NAME"
+    fi
   fi
-  echo "I can register the runner for you, right inside the container."
-  echo ""
-  echo " 1. On GitHub, open $TARGET_REPO -> Settings -> Actions -> Runners"
-  echo "    -> 'New self-hosted runner'."
-  echo " 2. Choose your OS and architecture, then Generate."
-  echo " 3. Copy the token from the command GitHub prints:"
-  echo "      ./config.sh --url https://github.com/$TARGET_REPO --token <TOKEN>"
-  echo " (No label field needed on that page: the 'self-hosted,bonsai' labels are"
-  echo "  set automatically when the runner is registered in the container.)"
-  echo ""
-  read -rp "Paste the RUNNER token [Enter to skip for now]: " RUNNER_TOKEN
-  echo ""
-  if [ -n "$RUNNER_TOKEN" ]; then
-    bash "$MANAGE" -c "$CONTAINER_NAME" runner register -t "$RUNNER_TOKEN"
-    read -rp "Press Enter once the runner shows as 'Online': "
-    echo "Runner is up and running - the workflow can now pick up jobs."
-  else
-    echo "Skipping runner registration for now."
-    echo "To register it later, run:"
-    echo "  $MANAGE -c $CONTAINER_NAME runner register -t <token>"
+
+    if [ "$RUNNER_READY" -ne 1 ]; then
+      section "Manual self-hosted runner registration"
+      if [ -n "$ADMIN_TOKEN" ]; then
+        echo "The runner did not register automatically (check: docker logs $CONTAINER_NAME)."
+      fi
+      echo "I can register the runner for you, right inside the container."
+      echo ""
+      echo " 1. On GitHub, open $TARGET_REPO -> Settings -> Actions -> Runners"
+      echo "    -> 'New self-hosted runner'."
+      echo " 2. Choose your OS and architecture, then Generate."
+      echo " 3. Copy the token from the command GitHub prints:"
+      echo "      ./config.sh --url https://github.com/$TARGET_REPO --token <TOKEN>"
+      echo " (No label field needed on that page: the 'self-hosted,bonsai' labels are"
+      echo "  set automatically when the runner is registered in the container.)"
+      echo ""
+      read -rp "Paste the RUNNER token [Enter to skip for now]: " RUNNER_TOKEN
+      echo ""
+      if [ -n "$RUNNER_TOKEN" ]; then
+        bash "$MANAGE" -c "$CONTAINER_NAME" runner register -t "$RUNNER_TOKEN"
+        read -rp "Press Enter once the runner shows as 'Online': "
+        echo "Runner is up and running - the workflow can now pick up jobs."
+      else
+        echo "Skipping runner registration for now."
+        echo "To register it later, run:"
+        echo "  $MANAGE -c $CONTAINER_NAME runner register -t <token>"
+      fi
+    fi
   fi
-fi
 
 # --- 6. Verify the agent runtime --------------------------------------------
 section "Verify the agent"
@@ -421,8 +431,8 @@ echo "===================================================="
 echo " Done. Container '$CONTAINER_NAME' is running."
 echo "===================================================="
 echo "  Your control panel:  ./bonsai/scripts/manage.sh   (no args = full reference)"
-echo "  Change the LLM later: re-run ./bonsai/scripts/install.sh"
-echo "      (recreates the container - any still-pending queue events are lost)"
+echo "  Change the LLM later: manage.sh -c $CONTAINER_NAME destroy --force,"
+echo "      then re-run install.sh (a re-run keeps an existing container as-is)"
 echo "  Teardown: manage.sh destroy --force   (deregisters the runner automatically)"
 
 # --- 7. Optional: install into the target repo --------------------------------
@@ -430,8 +440,8 @@ section "Install the workflow into your repo"
 echo "I can install the workflow into a local checkout of $TARGET_REPO now."
 read -rp "Install it now? [Y/n]: " DO_INSTALL
 if [[ "$DO_INSTALL" =~ ^[Nn]$ ]]; then
-  echo "Skipped. You can do this later with:"
-  echo "    $MANAGE install --dir /path/to/local-checkout --login $AGENT_LOGIN [--senders <logins>]"
+  echo "Skipped. Re-run $(basename "$0") later to come back to this step"
+  echo "(an existing container is left alone when you re-run)."
   echo ""
   echo "All set. Container '$CONTAINER_NAME' is running for $TARGET_REPO."
   exit 0
@@ -446,7 +456,90 @@ echo "Sender filter: only the logins you list may wake the agent."
 echo "(The agent's own login is never included - its events are always skipped.)"
 read -rp "Allowed senders (comma-separated GitHub logins) [$REPO_OWNER]: " ALLOWED_SENDERS
 ALLOWED_SENDERS="${ALLOWED_SENDERS:-$REPO_OWNER}"
-bash "$MANAGE" install --dir "$TARGET_DIR" --login "$AGENT_LOGIN" --branch "bonsai/install-v1" --senders "$ALLOWED_SENDERS"
+
+# ---------------------------------------------------------------------------
+# Install the workflow + agent files into the local checkout.
+# Copies .github/workflows/bonsai.yml (filling in the agent identity and
+# allowlist), AGENTS.md, and bonsai/agents/, then commits and pushes a
+# branch with a ready-to-open PR hint.
+# ---------------------------------------------------------------------------
+if [ ! -d "$TARGET_DIR/.git" ]; then
+  echo "ERROR: $TARGET_DIR is not a git repository." >&2
+  exit 1
+fi
+if [ ! -f "$REPO_DIR/.github/workflows/bonsai.yml" ]; then
+  echo "ERROR: cannot find $REPO_DIR/.github/workflows/bonsai.yml" >&2
+  exit 1
+fi
+echo "Target repo: $TARGET_DIR"
+echo "Source:      $REPO_DIR"
+
+# Start from the current upstream state.
+git -C "$TARGET_DIR" checkout main 2>/dev/null || true
+git -C "$TARGET_DIR" pull --ff-only || echo "WARN: could not fast-forward; continuing."
+
+INSTALL_BRANCH="bonsai/install-v1"
+if git -C "$TARGET_DIR" show-ref --verify --quiet "refs/heads/$INSTALL_BRANCH"; then
+  echo "ERROR: branch $INSTALL_BRANCH already exists in the target repo." >&2
+  exit 1
+fi
+git -C "$TARGET_DIR" checkout -b "$INSTALL_BRANCH"
+
+mkdir -p "$TARGET_DIR/.github/workflows"
+cp "$REPO_DIR/.github/workflows/bonsai.yml" "$TARGET_DIR/.github/workflows/bonsai.yml"
+
+# Copy the agent definitions so each role can read them from its own tree.
+if [ -f "$REPO_DIR/AGENTS.md" ] && [ -d "$REPO_DIR/bonsai/agents" ]; then
+  cp "$REPO_DIR/AGENTS.md" "$TARGET_DIR/AGENTS.md"
+  mkdir -p "$TARGET_DIR/bonsai/agents"
+  cp "$REPO_DIR"/bonsai/agents/*.md "$TARGET_DIR/bonsai/agents/"
+  echo "Copied AGENTS.md + bonsai/agents/ into the target repo"
+fi
+
+# Overwrite agent_login + allowed_senders regardless of the template's current
+# values (so the self-hosted values never leak into another repo), then verify.
+TMP_FILE="$(mktemp)"
+sed -E \
+  -e "s#^([[:space:]]*agent_login:).*\$#\1 \"$AGENT_LOGIN\"#" \
+  -e "s#^([[:space:]]*allowed_senders:).*\$#\1 \"$ALLOWED_SENDERS\"#" \
+  "$TARGET_DIR/.github/workflows/bonsai.yml" > "$TMP_FILE"
+mv "$TMP_FILE" "$TARGET_DIR/.github/workflows/bonsai.yml"
+
+if grep -qF "agent_login: \"$AGENT_LOGIN\"" "$TARGET_DIR/.github/workflows/bonsai.yml"; then
+  echo "Filled agent_login='$AGENT_LOGIN' into .github/workflows/bonsai.yml"
+else
+  echo "WARNING: could not verify agent_login='$AGENT_LOGIN' in the workflow." >&2
+fi
+if grep -qF "allowed_senders: \"$ALLOWED_SENDERS\"" "$TARGET_DIR/.github/workflows/bonsai.yml"; then
+  echo "Filled allowed_senders='$ALLOWED_SENDERS' into .github/workflows/bonsai.yml"
+else
+  echo "WARNING: could not verify allowed_senders='$ALLOWED_SENDERS' in the workflow." >&2
+fi
+
+git -C "$TARGET_DIR" add .github/workflows/bonsai.yml
+if [ -f "$TARGET_DIR/AGENTS.md" ]; then
+  git -C "$TARGET_DIR" add AGENTS.md bonsai/agents
+fi
+git -C "$TARGET_DIR" commit -m "chore: add Bonsai agentic harness
+
+- .github/workflows/bonsai.yml: captures GitHub events on a self-hosted runner
+- agent_login variable: agent identity for self-event skipping (filled in at install time)
+- AGENTS.md + bonsai/agents/: multi-role agent definitions (implementer, tester, reviewer)"
+
+git -C "$TARGET_DIR" push -u origin "$INSTALL_BRANCH"
+
+REMOTE_URL="$(git -C "$TARGET_DIR" remote get-url origin 2>/dev/null || echo "")"
+OWNER_REPO="$(echo "$REMOTE_URL" | sed -E 's#(https?://|git@)github\.com[:/]##; s#\.git$##')"
+
+echo ""
+echo "================================================"
+echo " Installed on branch: $INSTALL_BRANCH"
+echo " Open a PR to enable Bonsai, e.g.:"
+echo ""
+echo "   gh pr create -R $OWNER_REPO --head $INSTALL_BRANCH \\"
+echo "     --title 'chore: add Bonsai agentic harness' \\"
+echo "     --body 'Installs the Bonsai workflow + agent identity config.'"
+echo "================================================"
 
 echo ""
 echo "All set. Open the suggested PR, and Bonsai will start acting on GitHub events for $TARGET_REPO."

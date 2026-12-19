@@ -42,13 +42,9 @@ It then drives `manage.sh` to **create the container** (building the image if
 needed), **register the self-hosted runner** (automatically, or by pasting the
 token GitHub shows you), **send a test query to verify the LLM connection**, and
 offer to **install the workflow into a local checkout of your repo** (asking
-you for its path and the allowed senders). If you decline, you can install it
-later with:
-
-```bash
-./bonsai/scripts/manage.sh install --dir /path/to/your-repo \
-  --login my-app[bot] [--senders alice,bob]
-```
+you for its path and the allowed senders). If you decline, re-running
+`install.sh` later returns straight to this step — an existing container is
+left as-is.
 
 Once it is up and running, `./bonsai/scripts/manage.sh` is your day-to-day
 control panel for the container — see [Operating the container](#operating-the-container).
@@ -97,12 +93,12 @@ GitHub event                    local machine
 ## What gets installed in your repository
 
 Bonsai is designed to be installed into **any** repository by **copying**
-its files (`manage.sh install` does this for you, then
+its files (`install.sh` does this for you, then
 commits and pushes a branch and tells you which PR to open):
 
 - `.github/workflows/bonsai.yml` — the event-capture workflow. Its
   `agent_login` variable holds the GitHub login the agent acts as (e.g.
-  `my-app[bot]`); `manage.sh install` fills it in for you. The workflow
+  `my-app[bot]`); `install.sh` fills it in for you. The workflow
   **skips events caused by the agent itself**, so it never reacts to its
   own comments while still reacting to yours.
 - `AGENTS.md` + `bonsai/agents/` — the agent guidance: a minimal root
@@ -147,11 +143,11 @@ bonsai/
         ├── gitutil.py        ← git helpers (per-subject checkouts)
         ├── gh_token.py       ← mints GitHub App installation tokens
         ├── install.sh        ← interactive onboarding: asks the questions,
-        │                       then drives manage.sh (create, runner
-        │                       register, install the workflow, ...)
-        └── manage.sh         ← atomic, non-interactive ops: create/destroy,
-                                  runner register/deregister, db create/delete,
-                                  install, queue, run, listener/runner/...
+        │                       drives manage.sh (create, runner register),
+        │                       then installs the workflow files into the repo
+        └── manage.sh         ← atomic, non-interactive container ops:
+                                  create/destroy, runner register/deregister,
+                                  db create/delete, queue, run, listener/runner/...
 ```
 
 ## Prerequisites
@@ -206,10 +202,6 @@ short, memorable verbs. Running it with no arguments prints the full reference:
 ./bonsai/scripts/manage.sh stop
 ./bonsai/scripts/manage.sh restart
 ./bonsai/scripts/manage.sh destroy --force   # stop + deregister the runner + remove; the queue is lost
-
-# Install the harness into a local checkout of the target repo
-./bonsai/scripts/manage.sh install --dir /path/to/repo --login my-app[bot] \
-  [--branch bonsai/install] [--senders alice,bob]   # --senders default: repo owner
 
 # Queue & database
 ./bonsai/scripts/manage.sh queue 20           # list the last 20 queue events
