@@ -42,7 +42,7 @@ permissions:
 jobs:
   capture-event:
     # The self-hosted runner carries the extra label "bonsai" (added by
-    # setup.sh when the runner is configured).
+    # manage.sh when the runner is registered).
     runs-on: [self-hosted, bonsai]
 
     steps:
