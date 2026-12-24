@@ -22,12 +22,14 @@ From a checkout of this repository, just run:
 ./bonsai/scripts/setup.sh
 ```
 
-`setup.sh` walks you through:
+`setup.sh` is the interactive onboarding wizard. It walks you through:
 
 1. the **target repository** (`owner/repo`)
 2. **your PAT** (admin on the repo) — used to register the self-hosted runner
 3. the **agent identity** (guided, step by step):
-   - GitHub App: the **App ID**, **Installation ID**, and path to the **PEM** private key
+   - GitHub App: the **App ID** and path to the **PEM** private key — the
+     agent login and **Installation ID** are fetched from the GitHub API
+     automatically (manual entry is the fallback)
      - or — a bot/user **login** and **PAT**
 4. the **LLM endpoint** (e.g. `http://host.docker.internal:8000/v1`). The script
    **pings `{endpoint}/models`** and auto-detects the model id and context
@@ -36,14 +38,22 @@ From a checkout of this repository, just run:
 6. optionally a few **container tuning knobs** (runner name, queue poll
    interval, agent run timeout, LLM max output tokens)
 
-It then builds the Docker image, starts the container, configures the runner,
-**sends a test query to the agent to verify the LLM connection**, and offers to
-**install the workflow into a local checkout of your repo** (asking you for its
-path). If you decline, you can install it later with
-`./bonsai/scripts/install.sh /path/to/your-repo`.
+It then drives `manage.sh` to **create the container** (building the image if
+needed), **register the self-hosted runner** (automatically, or by pasting the
+token GitHub shows you), **verifies the LLM connection with a test query**,
+and offers to **install the workflow into a local checkout of your repo**
+(via `install.sh`, asking you for its path and the allowed senders). If you
+decline, you can install it later with `install.sh` directly.
 
 Once it is up and running, `./bonsai/scripts/manage.sh` is your day-to-day
 control panel for the container — see [Operating the container](#operating-the-container).
+
+> **Design note:** `manage.sh` is the *atomic, non-interactive* layer — one
+> operation per call, plain flags, no prompts. `setup.sh` is the
+> *interactive* layer on top of it: it asks the questions, then calls the
+> `manage.sh` operations. `install.sh` stays the plain, scriptable installer
+> for the workflow files. You can skip the wizard and compose the pieces
+> yourself.
 
 ## How it works
 
@@ -83,7 +93,7 @@ GitHub event                    local machine
 ## What gets installed in your repository
 
 Bonsai is designed to be installed into **any** repository by **copying**
-its files (`bonsai/scripts/install.sh` does this for you, then
+its files (`install.sh` does this for you, then
 commits and pushes a branch and tells you which PR to open):
 
 - `.github/workflows/bonsai.yml` — the event-capture workflow. Its
@@ -132,9 +142,14 @@ bonsai/
         ├── schema.py         ← all SQLite DDL (one place, no drift)
         ├── gitutil.py        ← git helpers (per-subject checkouts)
         ├── gh_token.py       ← mints GitHub App installation tokens
-        ├── setup.sh          ← interactive local setup (build, run, install)
-        ├── install.sh        ← copies workflow + agent files into a target repo
-        └── manage.sh         ← day-to-day container, queue & agent management
+        ├── setup.sh          ← interactive onboarding wizard: asks the
+        │                       questions, then delegates to manage.sh
+        │                       (create, runner register) + install.sh
+        ├── install.sh        ← scriptable: copies workflow + agent files
+        │                       into a target repo, pushes a PR branch
+        └── manage.sh         ← atomic, non-interactive container ops:
+                                  create/destroy, runner register/deregister,
+                                  db create/delete, queue, run, listener/runner/...
 ```
 
 ## Prerequisites
@@ -183,14 +198,17 @@ short, memorable verbs. Running it with no arguments prints the full reference:
 # Health check: container, runner, orchestrator, listener, agents and queue
 ./bonsai/scripts/manage.sh status
 
-# Container lifecycle (the queue is kept on disk)
+# Container lifecycle
+./bonsai/scripts/manage.sh create -R owner/repo [flags]   # build image + create & start the container
 ./bonsai/scripts/manage.sh start
 ./bonsai/scripts/manage.sh stop
 ./bonsai/scripts/manage.sh restart
-./bonsai/scripts/manage.sh destroy --force   # stop + remove; the queue is lost
+./bonsai/scripts/manage.sh destroy --force   # stop + deregister the runner + remove; the queue is lost
 
 # Queue & database
 ./bonsai/scripts/manage.sh queue 20           # list the last 20 queue events
+./bonsai/scripts/manage.sh db create          # create the queue database (no-op if it exists)
+./bonsai/scripts/manage.sh db delete          # delete the queue database
 ./bonsai/scripts/manage.sh db set 42 pending  # requeue one event
 ./bonsai/scripts/manage.sh db clear           # delete every queue row
 
@@ -217,6 +235,8 @@ short, memorable verbs. Running it with no arguments prints the full reference:
 
 # Runner control
 ./bonsai/scripts/manage.sh runner status
+./bonsai/scripts/manage.sh runner register -t <token>   # register on GitHub (config.sh) + start
+./bonsai/scripts/manage.sh runner deregister [-t <token>]  # deregister on GitHub (config.sh remove)
 ./bonsai/scripts/manage.sh runner stop       # pause; events are no longer captured
 ./bonsai/scripts/manage.sh runner start      # resume
 ./bonsai/scripts/manage.sh runner restart
@@ -247,9 +267,10 @@ never mistaken for the real one.
 > Every `manage.sh` command is just a wrapper around plain `docker` calls, so
 > you can always fall back to those (e.g. `docker logs -f bonsai-<repo-name>`).
 >
-> To fully remove the container, use `./bonsai/scripts/manage.sh destroy --force`
-> and also delete the self-hosted runner on GitHub:
-> repo settings → Actions → runners → Delete.
+> To fully remove the container, use `./bonsai/scripts/manage.sh destroy --force`.
+> It deregisters the self-hosted runner on GitHub first (it uses `-t <token>` or
+> the container's `BONSAI_ADMIN_TOKEN`); if no token is available it tells you
+> to delete the runner manually: repo settings → Actions → runners → Delete.
 
 ## Configuration reference
 
@@ -259,7 +280,7 @@ All behaviour is controlled by environment variables on the container:
 | --- | --- | --- |
 | `BONSAI_REPO` | yes | `owner/repo` the runner is configured for |
 | `BONSAI_RUNNER_NAME` | no | Runner name shown in GitHub's runner list |
-| `BONSAI_ADMIN_TOKEN` | no* | Your PAT, used only to register the self-hosted runner (can be skipped — see the manual registration guide in `setup.sh`) |
+| `BONSAI_ADMIN_TOKEN` | no* | Your PAT, used only to register the self-hosted runner (can be skipped — register later with `manage.sh runner register -t <token>`) |
 | `BONSAI_AUTH_MODE` | no | `app` (default) or `pat` |
 | `BONSAI_APP_ID` | app mode | The GitHub App ID |
 | `BONSAI_INSTALLATION_ID` | app mode | The installation ID on the target repo |
@@ -274,7 +295,7 @@ All behaviour is controlled by environment variables on the container:
 | `BONSAI_POLL_INTERVAL` | no | Queue poll interval in seconds (default `5`) |
 | `BONSAI_RUN_TIMEOUT` | no | Max seconds for one agent run (default `1800`) |
 
-\* Skippable: if you skip the PAT in `setup.sh`, the container still starts and you can register the self-hosted runner manually (the setup script prints a guide).
+\* Skippable: if you skip the PAT in `setup.sh`, the container still starts and you can register the self-hosted runner later with `manage.sh runner register -t <token>` (the wizard prints a guide).
 
 > Note: the agent's **login** (used to skip its own events) is **not** a container env var. It is the `agent_login` variable inside the installed workflow file (`.github/workflows/bonsai.yml`), which the workflow reads on every run. `install.sh` fills it in for you.
 >

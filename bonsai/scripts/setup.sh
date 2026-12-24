@@ -9,14 +9,14 @@
 #   4. local LLM endpoint (auto-detects the model from /models) — or skip
 #      to use OpenCode's free models
 #
-# Then: builds the Docker image, starts the container, runs a test query to
-# verify the LLM, and optionally installs the workflow into a local checkout
-# of the target repo.
+# setup.sh owns the conversation, manage.sh owns the mechanisms: the container
+# is created with `manage.sh create`, the self-hosted runner with
+# `manage.sh runner register`, and the workflow is installed into a local
+# checkout of the target repo by `install.sh`.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-IMAGE="bonsai:harness"
 
 echo "=============================================="
 echo " Bonsai local environment setup"
@@ -113,7 +113,6 @@ echo "  [2] User account with a PAT - agent acts as a user/bot account"
 read -rp "Choose [1/2] [1]: " AUTH_CHOICE
 AUTH_CHOICE="${AUTH_CHOICE:-1}"
 
-DOCKER_EXTRA_ENVS=()
 PEM_FILE=""
 
 if [ "$AUTH_CHOICE" = "1" ]; then
@@ -207,11 +206,7 @@ for i in insts:
       exit 1
       ;;
   esac
-  DOCKER_EXTRA_ENVS+=(
-    -e BONSAI_AUTH_MODE=app
-    -e "BONSAI_APP_ID=$APP_ID"
-    -e "BONSAI_INSTALLATION_ID=$INSTALLATION_ID"
-  )
+  # (agent identity is passed to manage.sh create at container-creation time)
 elif [ "$AUTH_CHOICE" = "2" ]; then
   cat <<'BOTGUIDE'
   How to create a bot account + PAT:
@@ -235,10 +230,7 @@ BOTGUIDE
     echo "ERROR: agent PAT validation failed (HTTP $STATUS)." >&2
     exit 1
   fi
-  DOCKER_EXTRA_ENVS+=(
-    -e BONSAI_AUTH_MODE=pat
-    -e "BONSAI_AGENT_TOKEN=$AGENT_TOKEN"
-  )
+  # (agent identity is passed to manage.sh create at container-creation time)
 else
   echo "ERROR: invalid choice." >&2
   exit 1
@@ -252,9 +244,9 @@ echo "(Press Enter to skip and use OpenCode's built-in free models.)"
 echo ""
 read -rp "LLM endpoint URL [Enter to skip]: " LLM_URL
 
-DOCKER_LLM_ENVS=()
 LLM_NAME=""
 LLM_CONTEXT=""
+LLM_KEY=""
 
 if [ -n "$LLM_URL" ]; then
   # Normalise the URL the user pasted:
@@ -308,13 +300,7 @@ for m in d.get("data", []):
     LLM_CONTEXT="${CHOSEN##*	}"
     [ -z "$LLM_CONTEXT" ] && LLM_CONTEXT=131072
     echo "Detected model: $LLM_MODEL_ID (context: $LLM_CONTEXT)"
-    DOCKER_LLM_ENVS+=(
-      -e "BONSAI_LLM_URL=$BASE_URL"
-      -e "BONSAI_LLM_MODEL_ID=$LLM_MODEL_ID"
-      -e "BONSAI_LLM_NAME=$LLM_NAME"
-      -e "BONSAI_LLM_CONTEXT=$LLM_CONTEXT"
-    )
-    [ -n "${LLM_KEY:-}" ] && DOCKER_LLM_ENVS+=(-e "BONSAI_LLM_API_KEY=$LLM_KEY")
+    # (LLM values are passed to manage.sh create at container-creation time)
   else
     echo "WARNING: could not fetch model list from ${BASE_URL}/models."
     echo "Falling back to manual entry."
@@ -324,13 +310,6 @@ for m in d.get("data", []):
     read -rp "Context length [131072]: " LLM_CONTEXT
     LLM_CONTEXT="${LLM_CONTEXT:-131072}"
     read -rp "LLM API key (Enter to skip if none): " LLM_KEY
-    DOCKER_LLM_ENVS+=(
-      -e "BONSAI_LLM_URL=$BASE_URL"
-      -e "BONSAI_LLM_MODEL_ID=$LLM_MODEL_ID"
-      -e "BONSAI_LLM_NAME=$LLM_NAME"
-      -e "BONSAI_LLM_CONTEXT=$LLM_CONTEXT"
-    )
-    [ -n "${LLM_KEY:-}" ] && DOCKER_LLM_ENVS+=(-e "BONSAI_LLM_API_KEY=$LLM_KEY")
   fi
 fi
 
@@ -339,45 +318,41 @@ section "Container tuning (optional)"
 echo "Optional: tune a few container settings (press Enter to keep the default)."
 read -rp "Runner name shown in GitHub's runner list [bonsai-runner-$REPO_NAME]: " ADV_RUNNER_NAME
 ADV_RUNNER_NAME="${ADV_RUNNER_NAME:-bonsai-runner-$REPO_NAME}"
-ADV_ENVS=()
 read -rp "BONSAI_POLL_INTERVAL - seconds the listener waits between queue checks [5]: " ADV_POLL_INTERVAL
-[ -n "$ADV_POLL_INTERVAL" ] && ADV_ENVS+=(-e "BONSAI_POLL_INTERVAL=$ADV_POLL_INTERVAL")
 read -rp "BONSAI_RUN_TIMEOUT - max seconds allowed for one agent run [1800]: " ADV_RUN_TIMEOUT
-[ -n "$ADV_RUN_TIMEOUT" ] && ADV_ENVS+=(-e "BONSAI_RUN_TIMEOUT=$ADV_RUN_TIMEOUT")
 read -rp "BONSAI_LLM_OUTPUT - max output tokens for the LLM [8192]: " ADV_LLM_OUTPUT
-[ -n "$ADV_LLM_OUTPUT" ] && ADV_ENVS+=(-e "BONSAI_LLM_OUTPUT=$ADV_LLM_OUTPUT")
 
-# --- 5. Build image ----------------------------------------------------------
-section "Build the Docker image"
-echo "Building Docker image $IMAGE ..."
-docker build -t "$IMAGE" -f "$REPO_DIR/bonsai/Dockerfile" "$REPO_DIR/bonsai"
+# --- 5. Create the container (via manage.sh) ----------------------------------
+# setup.sh owns the conversation; manage.sh owns the mechanism. Everything the
+# user typed above is translated into flags and handed over in one call.
+section "Create the container"
+MANAGE="$REPO_DIR/bonsai/scripts/manage.sh"
 
-# --- 6. Start container ------------------------------------------------------
-section "Start the container"
-CONTAINER_NAME="bonsai-$REPO_NAME"
-docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+CREATE_ARGS=(-R "$TARGET_REPO" --name "$ADV_RUNNER_NAME" --rebuild)
+[ -n "$ADMIN_TOKEN" ] && CREATE_ARGS+=("--admin-token" "$ADMIN_TOKEN")
 
-DOCKER_PEM_MOUNT=()
 if [ "$AUTH_CHOICE" = "1" ]; then
-  DOCKER_PEM_MOUNT+=(-v "$PEM_FILE:/opt/bonsai/app.pem:ro")
+  CREATE_ARGS+=("--auth" "app" \
+    "--app-id" "$APP_ID" \
+    "--installation-id" "$INSTALLATION_ID" \
+    "--pem" "$PEM_FILE")
+elif [ "$AUTH_CHOICE" = "2" ]; then
+  CREATE_ARGS+=("--auth" "pat" "--agent-token" "$AGENT_TOKEN")
 fi
 
-if [ -n "$ADMIN_TOKEN" ]; then
-  ADMIN_TOKEN_ENV=("-e" "BONSAI_ADMIN_TOKEN=$ADMIN_TOKEN")
-else
-  ADMIN_TOKEN_ENV=()
+if [ -n "$LLM_URL" ]; then
+  CREATE_ARGS+=("--llm-url" "$BASE_URL" \
+    "--llm-model" "$LLM_MODEL_ID" \
+    "--llm-name" "${LLM_NAME:-$LLM_MODEL_ID}")
+  [ -n "$LLM_CONTEXT" ] && CREATE_ARGS+=("--llm-context" "$LLM_CONTEXT")
+  [ -n "$ADV_LLM_OUTPUT" ] && CREATE_ARGS+=("--llm-output" "$ADV_LLM_OUTPUT")
+  [ -n "$LLM_KEY" ] && CREATE_ARGS+=("--llm-key" "$LLM_KEY")
 fi
+[ -n "$ADV_POLL_INTERVAL" ] && CREATE_ARGS+=("--poll-interval" "$ADV_POLL_INTERVAL")
+[ -n "$ADV_RUN_TIMEOUT" ] && CREATE_ARGS+=("--run-timeout" "$ADV_RUN_TIMEOUT")
 
-echo "Starting container $CONTAINER_NAME ..."
-docker run -d --name "$CONTAINER_NAME" \
-  -e "BONSAI_REPO=$TARGET_REPO" \
-  -e "BONSAI_RUNNER_NAME=$ADV_RUNNER_NAME" \
-  ${ADMIN_TOKEN_ENV[@]+"${ADMIN_TOKEN_ENV[@]}"} \
-  ${DOCKER_EXTRA_ENVS[@]+"${DOCKER_EXTRA_ENVS[@]}"} \
-  ${DOCKER_PEM_MOUNT[@]+"${DOCKER_PEM_MOUNT[@]}"} \
-  ${DOCKER_LLM_ENVS[@]+"${DOCKER_LLM_ENVS[@]}"} \
-  ${ADV_ENVS[@]+"${ADV_ENVS[@]}"} \
-  "$IMAGE"
+CONTAINER_NAME="bonsai-$REPO_NAME"
+bash "$MANAGE" create "${CREATE_ARGS[@]}"
 
 # --- 6b. Make sure the self-hosted runner is registered -----------------------
 RUNNER_READY=0
@@ -413,15 +388,7 @@ if [ "$RUNNER_READY" -ne 1 ]; then
   read -rp "Paste the RUNNER token [Enter to skip for now]: " RUNNER_TOKEN
   echo ""
   if [ -n "$RUNNER_TOKEN" ]; then
-    echo "Registering the runner inside $CONTAINER_NAME ..."
-    if docker exec \
-        -e "ACTIONS_RUNNER_INPUT_URL=https://github.com/$TARGET_REPO" \
-        -e "ACTIONS_RUNNER_INPUT_NAME=$ADV_RUNNER_NAME" \
-        -e "ACTIONS_RUNNER_INPUT_TOKEN=$RUNNER_TOKEN" \
-        -e "ACTIONS_RUNNER_INPUT_LABELS=self-hosted,bonsai" \
-        "$CONTAINER_NAME" /opt/gh-runner/config.sh --unattended --no-prompt; then
-      echo "Runner configured. Starting it now ..."
-      docker exec -d "$CONTAINER_NAME" /opt/gh-runner/run.sh
+    if bash "$MANAGE" -c "$CONTAINER_NAME" runner register -t "$RUNNER_TOKEN"; then
       echo ""
       echo "Open $TARGET_REPO -> Settings -> Actions -> Runners on GitHub."
       read -rp "Press Enter once the runner shows as 'Online': "
@@ -432,18 +399,13 @@ if [ "$RUNNER_READY" -ne 1 ]; then
   else
     echo "Skipping runner registration for now."
     echo "To register it later, run:"
-    echo "  docker exec -e ACTIONS_RUNNER_INPUT_URL=https://github.com/$TARGET_REPO \\"
-    echo "    -e ACTIONS_RUNNER_INPUT_NAME=$ADV_RUNNER_NAME \\"
-    echo "    -e ACTIONS_RUNNER_INPUT_TOKEN=<token> \\"
-    echo "    -e ACTIONS_RUNNER_INPUT_LABELS=self-hosted,bonsai \\"
-    echo "    $CONTAINER_NAME /opt/gh-runner/config.sh --unattended --no-prompt"
-    echo "  docker exec -d $CONTAINER_NAME /opt/gh-runner/run.sh"
+    echo "  $MANAGE -c $CONTAINER_NAME runner register -t <token>"
   fi
 fi
 
 # --- 7. Verify the agent runtime --------------------------------------------
 section "Verify the agent"
-if [ -n "${DOCKER_LLM_ENVS[*]:-}" ]; then
+if [ -n "$LLM_URL" ]; then
   echo "Running a test query to verify the LLM connection..."
   sleep 3
   if TEST_OUT="$(docker exec "$CONTAINER_NAME" opencode run "Reply with exactly the word: hello" 2>&1)"; then
@@ -462,10 +424,8 @@ echo "===================================================="
 echo " Done. Container '$CONTAINER_NAME' is running."
 echo "===================================================="
 echo "  Your control panel:  ./bonsai/scripts/manage.sh   (no args = full reference)"
-echo "  Change the LLM later: re-run ./bonsai/scripts/setup.sh"
-echo "      (recreates the container - any still-pending queue events are lost)"
-echo "  Teardown: manage.sh destroy --force, then delete the runner in"
-echo "      repo settings -> Actions -> Runners -> Delete"
+echo "  Change the LLM later: manage.sh -c $CONTAINER_NAME destroy --force, then re-run setup.sh"
+echo "  Teardown: manage.sh destroy --force   (deregisters the runner automatically)"
 
 # --- 8. Optional: install into the target repo --------------------------------
 section "Install the workflow into your repo"
