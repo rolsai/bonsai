@@ -14,7 +14,9 @@ Covers the monitor's public contract:
   the manage.sh invocation (stub manage.sh);
 - ``get_state``: the once-per-interval collection cache;
 - the HTTP API (``/``, ``/api/state``, ``/api/action``): content-type, body,
-  container and action validation, and the rc -> HTTP status mapping;
+  container and action validation, the rc -> HTTP status mapping, the
+  dashboard's interval-honoring refresh contract, and the quiet request log
+  (404 lines are filtered from stderr);
 - ``start.sh`` / ``stop.sh``: the documented entry points, end to end.
 
 The tests are hermetic: no network, no Docker daemon, no pytest. Where a
@@ -533,6 +535,22 @@ def _canned_probe():
     }
 
 
+class _StderrCapture:
+    """Thread-safe stand-in for sys.stderr that records writes."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._parts = []
+
+    def write(self, text):
+        with self._lock:
+            self._parts.append(text)
+
+    def text(self):
+        with self._lock:
+            return "".join(self._parts)
+
+
 class HttpApiTest(SandboxTest):
     CONTAINERS = [
         {"name": "bonsai_test", "docker_status": "Up 5 minutes",
@@ -554,6 +572,7 @@ class HttpApiTest(SandboxTest):
             "container_meta": monitor.container_meta,
             "probe_container": monitor.probe_container,
             "MANAGE_SH": monitor.MANAGE_SH,
+            "INTERVAL": monitor.INTERVAL,
             "_cache": monitor._cache,
         }
         self._saved_env = {
@@ -627,6 +646,43 @@ class HttpApiTest(SandboxTest):
     def test_unknown_path_is_404(self):
         code, _, _ = self.request("GET", "/nope")
         self.assertEqual(code, 404)
+
+    def test_dashboard_page_has_no_fixed_period_refresh_timer(self):
+        # The page refreshes through the refresh()/scheduleRefresh() chain,
+        # which takes its period from the interval the API reports. A second
+        # hard-coded timer (the old setInterval(refresh, 5000)) fought that
+        # chain and forced a 5 s refresh regardless of the configured
+        # BONSAI_MONITOR_INTERVAL, so the page must not contain one.
+        code, body, _ = self.request("GET", "/")
+        self.assertEqual(code, 200)
+        self.assertNotIn("setInterval", body.decode("utf-8"))
+
+    def test_state_endpoint_reports_the_configured_interval(self):
+        # The dashboard's refresh chain schedules itself from this value,
+        # which is what makes the page honor BONSAI_MONITOR_INTERVAL.
+        monitor.INTERVAL = 7.0  # restored by tearDown via self._saved
+        code, body, _ = self.request("GET", "/api/state")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["interval"], 7.0)
+
+    def test_server_log_skips_404_request_lines(self):
+        # log_message() filters on the rendered line: 404 responses (stray
+        # probes, stale favicons, ...) leave no trace in the server log,
+        # every other request line still goes to stderr.
+        capture = _StderrCapture()
+        saved_stderr = sys.stderr
+        sys.stderr = capture
+        try:
+            code, _, _ = self.request("GET", "/nope")
+            self.assertEqual(code, 404)
+            code, _, _ = self.request("GET", "/api/state")
+            self.assertEqual(code, 200)
+        finally:
+            sys.stderr = saved_stderr
+        logged = capture.text()
+        self.assertNotIn("404", logged)
+        self.assertIn("[monitor]", logged)
+        self.assertIn("/api/state", logged)
 
     def test_state_endpoint_reports_containers(self):
         code, body, _ = self.request("GET", "/api/state")
