@@ -2,6 +2,24 @@
 
 What was built in each release of the Bonsai harness.
 
+## Unreleased
+
+A **localhost dashboard** for the multi-role system (`bonsai/monitor/`):
+
+- **Multiple agents, visible** — per container, the orchestrator's flows
+  (one per issue/PR subject: workflow, state, pending messages per role,
+  OpenCode sessions) and the agent processes awake right now, each
+  attributed to its role and subject (parsed from the wake-up prompt via
+  a read-only `/proc` scan).
+- **Service status** — orchestrator / listener / runner / queue state, with
+  the same detection as `manage.sh status` (per-startup tokens, pause
+  sentinels), plus the event queue and the recent role messages.
+- **manage.sh action buttons** — container, orchestrator, listener and
+  runner lifecycle, stopping the awake agents, requeueing/clearing the
+  queue, and destroy: every button runs the real `manage.sh` for that
+  container (whitelisted, localhost-only `POST /api/action`), with
+  confirmation for destructive operations.
+
 ## v2
 
 Replaced the single free-form agent with a **multi-role agent flow** driven
