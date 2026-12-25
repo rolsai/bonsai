@@ -1,0 +1,21 @@
+name: Tests
+
+# Runs the repository's Python test suite (stdlib unittest only, no
+# dependencies). The tests are hermetic - no network, no Docker daemon:
+# external commands (docker, manage.sh) are exercised through stub binaries.
+
+on:
+  push:
+    branches: ["main", "bonsai/**"]
+  pull_request:
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run tests
+        run: python3 -m unittest discover -s tests -v
