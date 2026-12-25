@@ -797,7 +797,6 @@ document.getElementById('app').addEventListener('click', function(e) {
     });
 });
 refresh();
-setInterval(refresh, 5000);
 </script>
 </body>
 </html>
@@ -885,9 +884,16 @@ class Handler(BaseHTTPRequestHandler):
                          "container": container, "action": action})
 
     def log_message(self, fmt, *args):
-        # Keep the server log quiet; only print errors.
-        if "404" not in fmt:
-            sys.stderr.write("[monitor] " + fmt % args + "\n")
+        # Keep the server log quiet: 404 responses (stray probes, stale
+        # favicons, ...) are not logged; everything else goes to stderr.
+        # The status code is in the rendered line, not in fmt (which is
+        # BaseHTTPRequestHandler's constant '"%s" %s %s' template), so we
+        # must filter after formatting: request lines look like
+        # '"GET /x HTTP/1.1" 404 -'.
+        line = fmt % args
+        if re.search(r'"\s+404\s', line):
+            return
+        sys.stderr.write("[monitor] " + line + "\n")
 
 
 def main():
