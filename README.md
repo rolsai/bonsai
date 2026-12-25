@@ -46,7 +46,9 @@ and offers to **install the workflow into a local checkout of your repo**
 decline, you can install it later with `install.sh` directly.
 
 Once it is up and running, `./bonsai/scripts/manage.sh` is your day-to-day
-control panel for the container — see [Operating the container](#operating-the-container).
+control panel for the container — see [Operating the container](#operating-the-container) —
+and `./bonsai/monitor/start.sh` serves the same operations (plus the live
+multi-role view) as a [web dashboard](#dashboard).
 
 > **Design note:** `manage.sh` is the *atomic, non-interactive* layer — one
 > operation per call, plain flags, no prompts. `setup.sh` is the
@@ -134,6 +136,9 @@ bonsai/
     │   ├── implementer.md    ← role: implement the issue, manual e2e checks
     │   ├── tester.md         ← role: minimal, reproducible, CI-runnable tests
     │   └── reviewer.md       ← role: line-referenced review, PR, human report
+    ├── monitor/              ← localhost dashboard: live agent flows (roles,
+    │                           subjects, awake agents) + manage.sh action
+    │                           buttons (start.sh / stop.sh / monitor.py)
     └── scripts/
         ├── enqueue.py        ← writes an event into the SQLite queue
         ├── listener.py       ← polls the queue, writes inbound messages
@@ -271,6 +276,27 @@ never mistaken for the real one.
 > It deregisters the self-hosted runner on GitHub first (it uses `-t <token>` or
 > the container's `BONSAI_ADMIN_TOKEN`); if no token is available it tells you
 > to delete the runner manually: repo settings → Actions → runners → Delete.
+
+## Dashboard
+
+`./bonsai/monitor/start.sh` starts a small **localhost web dashboard**
+(default http://127.0.0.1:8889/, `stop.sh` stops it) for people running one
+or more Bonsai containers:
+
+- **The multi-role team, visible.** Since v2 the agent is a team of roles
+  (implementer / tester / reviewer) driven by the orchestrator, one flow per
+  issue/PR subject, several subjects at once. The dashboard shows each
+  container's **agent flows** — subject, workflow, state, pending messages
+  per role — and the **agents awake right now**, each attributed to its role
+  and subject.
+- **Service status** — orchestrator, listener, runner and queue state, using
+  the same detection as `manage.sh status`.
+- **Action buttons** — the day-to-day `manage.sh` operations as buttons per
+  container: start/stop/restart (container, orchestrator, listener, runner),
+  stop agents, requeue/clear the queue, destroy. Every button runs the real
+  `manage.sh` for that container; destructive ones ask for confirmation.
+
+Details and configuration: [`bonsai/monitor/README.md`](bonsai/monitor/README.md).
 
 ## Configuration reference
 
